@@ -334,3 +334,78 @@ describe("parseReference error messages", () => {
     );
   });
 });
+
+describe("Spanish book names", () => {
+  it("resolves full Spanish names with and without accents", () => {
+    expect(toLogosUrlRef("Génesis 1:1")).toBe("Ge1.1");
+    expect(toLogosUrlRef("Genesis 1:1")).toBe("Ge1.1");
+    expect(toLogosUrlRef("Romanos 8:28")).toBe("Ro8.28");
+    expect(toLogosUrlRef("1 Corintios 1:4-9")).toBe("1Co1.4-1.9");
+    expect(toLogosUrlRef("Apocalipsis 21:1-4")).toBe("Re21.1-21.4");
+    expect(toLogosUrlRef("Éxodo 20:1-17")).toBe("Ex20.1-20.17");
+  });
+  it("resolves Reina-Valera abbreviations", () => {
+    expect(toLogosUrlRef("Sal 23")).toBe("Ps23");
+    expect(toLogosUrlRef("Hch 2:21")).toBe("Ac2.21");
+    expect(toLogosUrlRef("1 Co 13:4-7")).toBe("1Co13.4-13.7");
+    expect(toLogosUrlRef("Stg 1:2")).toBe("Jas1.2");
+    expect(toLogosUrlRef("Ef 2:8")).toBe("Eph2.8");
+    expect(toLogosUrlRef("Mr 1:1")).toBe("Mk1.1");
+  });
+  it("keeps English aliases intact where a Spanish form could collide", () => {
+    expect(toLogosUrlRef("Judg 4")).toBe("Jdg4");
+    expect(toLogosUrlRef("Jud 4")).toBe("Jud1.4");
+    expect(toLogosUrlRef("Is 53:5")).toBe("Is53.5");
+  });
+  it("handles single-chapter books in Spanish", () => {
+    expect(toLogosUrlRef("Filemón 4")).toBe("Phm1.4");
+    expect(toLogosUrlRef("Judas 4")).toBe("Jud1.4");
+  });
+});
+
+describe("parseReference — common abbreviation forms", () => {
+  it("accepts a numbered-book abbreviation with or without the space", () => {
+    expect(parseReference("1 Sam 3:1")).toEqual({ book: "1 Samuel", chapter: 3, verse: 1 });
+    expect(parseReference("1Sam 3:1")).toEqual({ book: "1 Samuel", chapter: 3, verse: 1 });
+    expect(parseReference("2 Pet 3:9").book).toBe("2 Peter");
+    expect(parseReference("1 Thess 4:13").book).toBe("1 Thessalonians");
+    expect(parseReference("2 Chr 7:14").book).toBe("2 Chronicles");
+    expect(parseReference("1 Kgs 8").book).toBe("1 Kings");
+    expect(parseReference("1John 4:8").book).toBe("1 John");
+  });
+
+  it("accepts periods after abbreviations", () => {
+    expect(parseReference("1 Cor. 13:4").book).toBe("1 Corinthians");
+    expect(parseReference("Gen. 1:1").book).toBe("Genesis");
+  });
+
+  it("accepts Roman-numeral book numbers", () => {
+    expect(parseReference("I John 1:9").book).toBe("1 John");
+    expect(parseReference("II Cor 5:17").book).toBe("2 Corinthians");
+    expect(parseReference("III John 4")).toEqual({ book: "3 John", chapter: 1, verse: 4 });
+  });
+
+  it("does not read a book that starts with I as a Roman numeral", () => {
+    expect(parseReference("Isaiah 53:5").book).toBe("Isaiah");
+    expect(parseReference("Is 6:8").book).toBe("Isaiah");
+  });
+
+  it("accepts other everyday names", () => {
+    expect(parseReference("Song of Songs 2:1").book).toBe("Song of Solomon");
+    expect(parseReference("Ecc 3:1").book).toBe("Ecclesiastes");
+    expect(parseReference("Mat 5:3").book).toBe("Matthew");
+    expect(parseReference("Philem 6").book).toBe("Philemon");
+  });
+
+  it("accepts a chapter written straight after the book", () => {
+    expect(parseReference("John3:16")).toEqual({ book: "John", chapter: 3, verse: 16 });
+    expect(parseReference("Ps23")).toEqual({ book: "Psalms", chapter: 23 });
+  });
+
+  it("still tells John from 1 John and Jude from Judges", () => {
+    expect(parseReference("John 4:8").book).toBe("John");
+    expect(parseReference("1 John 4:8").book).toBe("1 John");
+    expect(parseReference("Jud 3").book).toBe("Jude");
+    expect(parseReference("Judg 3").book).toBe("Judges");
+  });
+});

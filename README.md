@@ -4,7 +4,7 @@ A consumer-agnostic, read-only [Model Context Protocol (MCP)](https://modelconte
 
 ## What This Does
 
-- **27 MCP tools**: all 24 upstream tools plus `get_study_context`, `search_personal_studies`, and path-free `health`; the two provider tools return normalized results with provenance, completeness, and warnings
+- **Provider tools**: `get_study_context`, `search_personal_studies`, and path-free `health`; the two provider tools return normalized results with provenance, completeness, and warnings
 - **Read-only Logos data access**: personal study data and the library catalog are queried live; the provider does not mirror Logos data into Mind or write to Logos databases or user content. Preserved upstream UI tools can still open or navigate visible Logos windows
 - **Two transports**: stdio for local MCP clients and Streamable HTTP bound to loopback for local integrations and approved tunnels
 - **A Socratic Bible Study agent** that guides you through Scripture using questions (not lectures), welcoming any denominational background, with four questioning layers: Observation, Interpretation, Correlation, and Application
@@ -15,7 +15,7 @@ A consumer-agnostic, read-only [Model Context Protocol (MCP)](https://modelconte
 | Requirement | Details |
 |-------------|---------|
 | **macOS or Windows** | macOS uses the `open` command and AppleScript; Windows uses the registered `logos4:` protocol handler and `tasklist` |
-| **Logos Bible Software** | macOS: `/Applications/Logos.app` (live smoke-tested with v53.1.0.0002); Windows: standard install under `%LOCALAPPDATA%\Logos` |
+| **Logos Bible Software** | macOS: `/Applications/Logos.app` (test the exact candidate before promotion); Windows: standard install under `%LOCALAPPDATA%\Logos` |
 | **Node.js** | Node.js 24 LTS (`>=24 <25`); see `logos-mcp-server/.nvmrc` |
 | **MCP client** | Any MCP client that supports stdio or Streamable HTTP; Claude Code setup is shown below |
 | **Biblia API Key** | Optional; needed only for Biblia-backed Bible-text/search tools. Get a free key from [bibliaapi.com](https://bibliaapi.com/) |
@@ -75,7 +75,7 @@ BIBLIA_API_KEY=your_api_key_here
 claude
 ```
 
-Once Claude Code starts, type `/mcp` to check that the "logos" server appears with 27 tools.
+Once Claude Code starts, type `/mcp` to check that the "logos" server appears and check the tools exposed by the selected profile.
 
 ### Consumer-agnostic study tools
 
@@ -131,13 +131,17 @@ Tools that open things in the Logos desktop app
 
 | Tool | What it does |
 |------|-------------|
-| `navigate_passage` | Opens a passage in the Logos UI |
-| `open_word_study` | Opens a word study in Logos (Greek/Hebrew/English) |
-| `open_factbook` | Opens a Factbook entry for a person, place, event, or topic |
-| `open_resource` | Opens a specific commentary, lexicon, or other resource in Logos at a passage |
-| `open_guide` | Opens an Exegetical Guide or Passage Guide for a Bible passage |
-| `get_logos_state` | Checks whether Logos is running and lists its open window titles |
-| `capture_panel_screenshot` | Navigates Logos and captures the visible panel as an image for AI vision |
+| `navigate_passage` | Opens a passage in the Logos UI (in your most-used Bible, or one you name), and confirms it opened |
+| `open_word_study` | Opens Bible Word Study on a Greek, Hebrew or English word, and confirms it opened |
+| `open_factbook` | Opens a Factbook entry for a person, place, event, or topic; confirms it opened; lists the choices when a name matches several entries |
+| `open_resource` | Opens a specific commentary, lexicon, or other resource in Logos at a passage, and confirms it opened |
+| `open_guide` | Opens a Passage Guide or Exegetical Guide for a passage, or a Topic Guide for a topic, and confirms it opened |
+| `get_logos_state` | Checks whether Logos is running and lists its open window titles (macOS and Windows) |
+| `capture_panel_screenshot` | Navigates Logos and captures the window as an image for AI vision (macOS and Windows) |
+| `read_panel_text` | macOS only: reads the text of the open resource panel by selecting and copying it |
+| `read_resource_at` | macOS only: opens a resource at a passage and returns its text in one step |
+
+**How opens are confirmed.** `navigate_passage`, `open_resource`, `open_guide`, `open_factbook`, `open_word_study` and `search_all` watch Logos's own history (`history.db`) after sending the link. The reply says the item opened, that Logos was already showing it, that Logos recorded nothing but visited that location within the last day (its tab is most likely still open: Logos records no visit when it switches to an open tab; where the window title names it, the reply says Logos is showing it), or that Logos did not confirm it (usually because Logos is busy). On macOS a link that is not confirmed is sent once more, which fills in a guide that opened as an empty tab on the first try. On a Logos version without `history.db`, they report that the link was sent, as before.
 
 ### Search & Discovery
 Tools for searching Bible text and library resources
@@ -147,7 +151,7 @@ Tools for searching Bible text and library resources
 | `search_bible` | Searches Bible text for words, phrases, or topics |
 | `get_cross_references` | Finds related passages by extracting key terms |
 | `scan_references` | Finds Bible references embedded in arbitrary text |
-| `search_all` | Searches across ALL resources in your library (not just Bible text) |
+| `search_all` | Runs a search across ALL resources in your library (not just Bible text) in Logos's Search panel, and confirms it opened |
 
 ### Library & Resources
 Tools for browsing your owned library catalog
@@ -156,17 +160,25 @@ Tools for browsing your owned library catalog
 |------|-------------|
 | `get_library_catalog` | Searches your owned resources (commentaries, lexicons, etc.) by type, author, or keyword |
 | `get_resource_types` | Shows a summary of resource types and counts in your library |
+| `find_passage_resources` | Lists the commentaries, study Bibles and other books you own that cover a passage (filter by kind and commentary purpose) |
+
+**Opening your commentaries on a passage.** Ask "open my exegetical commentaries on John 5:14": the assistant calls `find_passage_resources` (`passage: "John 5:14"`, `kind: "commentary"`, `purpose: "exegetical"`) and then `open_resource` for each book you choose. Results are ordered commentaries first, then by how often you open each book — not by your Passage Guide prioritization list, which Logos keeps on Faithlife's servers rather than on disk.
 
 ### Personal Study Data
-Tools for accessing your notes, highlights, favorites, and reading progress
+Tools for accessing your notes, highlights, favorites, reading plans and history
 
 | Tool | What it does |
 |------|-------------|
 | `get_user_notes` | Reads your study notes from Logos |
-| `get_user_highlights` | Reads your highlights and visual markup |
+| `get_user_highlights` | Reads your highlights: style, resource, the passage covered, and date |
 | `get_clippings` | Reads your saved clippings (excerpt text you clipped from resources) |
 | `get_favorites` | Lists your saved favorites/bookmarks |
-| `get_reading_progress` | Shows your reading plan status |
+| `get_reading_progress` | Shows your reading plans: sessions read, next reading, days behind schedule |
+| `get_resource_reading_progress` | Shows how far you've read in each book (percent, last read) |
+| `get_reading_history` | Lists what you've opened in Logos recently, newest first |
+| `get_passage_lists` | Lists your saved passage lists and their passages |
+| `get_sermons` | Lists your Sermon Builder sermons, with optional text search |
+| `get_sermon` | Returns one sermon as Markdown, outline preserved |
 
 ### Study Workflows
 Tools for structured study paths
@@ -189,6 +201,10 @@ Tools for troubleshooting and verifying your setup
 | `get_study_context` | Combines relevant personal study data and optional Bible/library results in a normalized envelope |
 | `search_personal_studies` | Searches notes, highlights, and clippings with optional canonical passage scope |
 | `health` | Reports path-free provider capabilities and data-source availability |
+
+### Structured output
+
+Every tool that reads your Logos data (notes, highlights, clippings, favorites, reading plans and progress, history, passage lists, workflows, library catalog, resource types, passage resources) accepts `format: "json"`. JSON mode returns the underlying records — readable *and* raw Logos references, ISO dates, resource IDs and titles — for building reading plans or feeding other tools, and allows a `limit` of up to 1,000. A `limit` of zero or less means the tool's default, never "no limit". A store your Logos version doesn't have comes back as `null`.
 
 ## Using the Socratic Bible Study Agent
 
@@ -219,14 +235,14 @@ LogosBibleSoftwareMCP/
 ├── .claude/
 │   └── agents/
 │       ├── socratic-bible-study.md    # Socratic agent definition
-│       └── tool-tester.md            # QA agent for testing all 24 tools
+│       └── tool-tester.md            # QA agent for testing all 32 tools
 ├── .mcp.json                          # MCP server config (you create this)
 ├── .env                               # API key (you create this)
 ├── logos-mcp-server/
 │   ├── package.json
 │   ├── tsconfig.json
 │   ├── src/
-│   │   ├── index.ts                   # Shared MCP tool registration and entry point (27 tools)
+│   │   ├── index.ts                   # Shared MCP tool registration and entry point (profile-specific tools)
 │   │   ├── cli.ts                     # Diagnose CLI entry point
 │   │   ├── config.ts                  # Paths, API config, constants
 │   │   ├── types.ts                   # Shared TypeScript types
@@ -242,13 +258,15 @@ LogosBibleSoftwareMCP/
 │   └── dist/                          # Built output (after npm run build)
 ```
 
+Run the tests with `cd logos-mcp-server && npm test`. They use fixture databases, so they don't need Logos or a Biblia API key.
+
 ## How It Works
 
 The MCP server integrates with Logos through four channels:
 
 - **Biblia API** - Retrieves Bible text and search results via the free REST API from Faithlife (same company as Logos)
-- **URL schemes** - Opens passages, word studies, and factbook entries directly in the Logos app using `logos4:///` URLs (via `open` on macOS, the registered protocol handler on Windows)
-- **SQLite databases** - Reads your personal data (notes, highlights, favorites, workflows, reading plans) and library catalog directly from the Logos local database files (read-only access, never modifies your data)
+- **URL schemes** - Opens passages, resources, guides and Factbook entries in the Logos app using `logosres:` and `logos4:` links (via `open` on macOS, the registered protocol handler on Windows); see [Logos Link Style](#logos-link-style)
+- **SQLite databases** - Reads your personal data (notes, highlights, favorites, workflows, reading plans and progress, history, passage lists), the library catalog and its passage coverage, and Logos's history to confirm opens, directly from the Logos local database files (read-only access, never modifies your data)
 - **Screen capture + vision** - Captures Logos windows so AI can read content displayed in the app UI when direct DB text access is unavailable
 
 ## Logos Data Path
@@ -259,6 +277,27 @@ The server auto-detects your Logos data by scanning for the per-install instance
 macOS:    ~/Library/Application Support/Logos4/Documents/<instance-id>/
 Windows:  %LOCALAPPDATA%\Logos\Documents\<instance-id>\
 ```
+
+Verbum installs are detected automatically when no Logos directory exists (`%LOCALAPPDATA%\Verbum` on Windows, `~/Library/Application Support/Verbum` on macOS).
+### Reading resource text (macOS)
+
+Logos resource files are encrypted and the reader panel exposes no accessibility tree, so text is read through the app itself: `read_panel_text` drag-selects the visible panel, copies it and returns the text plus the citation Logos attaches; `pages` scrolls and reads several screens (overlaps removed). `read_resource_at` does the whole thing in one call: open a resource at a passage, wait, read. Every "opens the Logos UI" tool (navigate_passage, open_resource, open_guide, search_all, open_word_study, open_factbook) can be followed by `read_panel_text` to get what it opened as text. Requires Accessibility permission for the host app and an uncovered Logos window.
+
+**Calibration.** The text area is located by fixed offsets from the panel edges (defaults measured on Logos v48: 165 px from the top for tab bar + toolbar + locator bar, 20 left, 40 right for the scrollbar, 10 bottom). If reads come back empty or start with toolbar labels — a different Logos version, hidden locator bar, larger UI scale — set `LOGOS_PANEL_TEXT_OFFSETS="top,left,right,bottom"` in the server `env` (e.g. `"130,20,40,10"`). `LOGOS_SIDEBAR_WIDTH` (default 60) is the icon sidebar skipped when no panel window can be told apart from the main window. Run with `LOGOS_DEBUG=1` to see the drag rectangle actually used.
+
+### Your own Logos documents
+
+These tools read the documents you create in Logos (read-only): `get_sermons` / `get_sermon` (Sermon Builder sermons, rendered as Markdown with headings, bullets, quoted passages and their references, plus series, preaching occasions and tags), `get_reading_progress` (reading plans with schedule and progress) and `get_passage_lists` (curated reference lists). They live in `Documents/<profile>/Documents/{Sermon,ReadingPlan,PassageList}/`.
+
+### Licensed vs. unlicensed resources
+
+The Logos catalog also lists titles that are only available for purchase or preview. `get_library_catalog` and `get_resource_types` return **licensed resources only** by default (catalog `Availability = 2`, which matches the resource files actually downloaded); pass `licensed_only: false` to include the rest, which are flagged *not licensed*. Both tools also accept `language` (ISO code such as `es`, `en`, `grc`, `he`). `find_passage_resources` always lists licensed resources only, since a title you do not own cannot be opened.
+
+A `type` filter given as a label (`Book`, `Commentary`, `Greek Lexicon`) matches exactly the resources `get_resource_types` counts under that label; a raw dotted type, or part of one (`text.monograph.commentary`), matches every type containing it.
+
+### Default Bible and Spanish references
+
+Bible-text tools default to the Lexham English Bible (LEB). Set `LOGOS_DEFAULT_BIBLE` in the `env` block to change it (e.g. `"LOGOS_DEFAULT_BIBLE": "RVR60"` for Reina-Valera 1960; run `get_available_bibles` for the codes). References are accepted with English or Spanish book names and common abbreviations (`Romans 8:28`, `Romanos 8:28`, `Ro 8:28`, `1 Co 1:4-9`, `1 Sam 3:1`, `II Cor 5:17`, `Sal 23`), accents and periods optional.
 
 Each Logos install uses a randomly named instance directory (e.g. `a3wo155q.w14`); detection prefers the directory containing `LibraryCatalog/catalog.db`, so there is no fixed path to configure. If your Logos data lives at a non-standard path, the `LOGOS_DATA_DIR` and `LOGOS_CATALOG_DIR` environment variables remain available as manual overrides (set them in `.mcp.json`). The library catalog lives under `Data/` (not `Documents/`) — set `LOGOS_CATALOG_DIR` if your catalog path differs:
 
@@ -278,21 +317,76 @@ Each Logos install uses a randomly named instance directory (e.g. `a3wo155q.w14`
 }
 ```
 
+### Focus behavior on Windows
+
+On Windows, Logos/Verbum brings itself to the foreground every time a navigation command is dispatched. By default the server hands focus back to the window you were working in about a second later, so navigation and screenshot tools can run while you keep working (the Logos window still flashes briefly — that activation can't be suppressed). If you prefer the stock behavior where Logos comes to the foreground and stays there, set:
+
+```json
+"env": {
+  "LOGOS_RESTORE_FOCUS": "false"
+}
+```
+
+The `diagnose` tool reports which mode is active. This setting has no effect on macOS.
+
+### Windows requirements & limitations
+
+The Windows navigation, screenshot, and window-title support works out of the box for a normal desktop user — Windows 10/11 (which current Logos/Verbum requires anyway), no admin rights, and no permission prompts (Windows has no equivalent of macOS's Screen Recording consent). The helpers target Windows PowerShell 5.1, which ships with every Windows 10/11 install. Known limitations:
+
+- **Managed/corporate machines**: a Group Policy–enforced PowerShell execution policy, or WDAC/AppLocker constrained language mode, blocks the helper scripts (they compile small C# shims via `Add-Type`). Navigation still works — dispatch falls back to `rundll32` without focus restore — but `capture_panel_screenshot` and window titles will fail.
+- **Elevation mismatch**: if Logos/Verbum runs "as administrator" while the MCP server does not, Windows UIPI blocks both window capture and focus restore toward the elevated window. Run both at the same elevation (normally, neither elevated).
+- **Interactive session required**: running the server from a service, scheduled task, or SSH session that has no access to the interactive desktop cannot see or manipulate windows.
+- **Minimized window**: a minimized Logos window cannot be captured; the tool returns an explicit error asking for the window to be restored (un-minimized) first.
+
+## Link formats
+
+The UI tools open things in Logos by handing it the same semicolon-style links Logos itself produces with *Copy location*. These forms were verified on Logos 54 (Windows), Verbum 55 (Windows) and Logos 53 (macOS):
+
+| Tool | Link sent |
+|---|---|
+| `navigate_passage` | `logosref:Bible.<ref>` (the preferred Bible), or `logosres:<resource>;ref=bible.<ref>` when a Bible is named |
+| `open_resource` | `logosres:<resource>;ref=bible.<ref>` |
+| `open_guide` | `logos4:Guide;t=<title>;ref=<ref or ID>` |
+| `open_word_study` | `logos4:Guide;t=Bible%20Word%20Study;lemma=lbs%2F<lang>%2F<word>` |
+| `open_factbook` | `logos4:Factbook;ref=<ID>` |
+| `search_all` | `logos4:Search;kind=AllSearch;q=<query>;syntax=v2`, or `kind=Bible` / `kind=Books` |
+
+Three details matter if you build links yourself. Spaces must be encoded as `%20`: Logos does not read `+` as a space, so `t=Passage+Guide` fails to load. The slashes in a word-study lemma must be escaped, or the study opens empty. And the older `logos4:///Bible/...` slash-path links bring the app forward without navigating anywhere, which is why the server no longer sends them.
+
+Factbook entries and Topic Guides open by knowledge-base ID (for example `bk.#Moses`). The server looks names up in Logos's own index, `Data/<instance-id>/AutoComplete/AutoComplete.db`, which Logos builds the first time it runs. Logos does not report an ID that does not exist: its Factbook simply keeps showing the previous entry. The server therefore checks an ID against the index and warns when it is not listed, or when the entry Logos reports is not a name of the requested ID.
+
+After opening something, each tool waits up to 8 seconds for the matching row to appear in Logos's history and reports what Logos actually opened. Bible and Books searches reuse whatever resource scope you last chose in that search tab.
+
+### Logos book numbers
+
+Logos numbers Bible books its own way in stored references: Genesis–Malachi are 1–39, the deuterocanon 40–60, and Matthew–Revelation 61–87 (so `bible.66.8.28` is Romans 8:28). Notes and highlights are labeled with that numbering, including the deuterocanonical books (Tobit 40 through the Epistle to the Laodiceans 60), whose order was verified against Verbum 55.
+
+The `passage` filter of `get_user_notes` and `get_user_highlights` matches on those numbers as well, down to chapter and verse: `John` returns what is anchored in John's Gospel and never 1 John, `Romans 8` only what is anchored in that chapter, and `Romans 8:28-30` anything whose anchor overlaps those verses.
+
 ## Troubleshooting
 
 **Quick diagnostic check** - Run `cd logos-mcp-server && npm run diagnose` to verify database availability and API configuration before launching an MCP client. MCP diagnostic tools report status without exposing local paths.
 
 **"BIBLIA_API_KEY is not set"** - Get a free key at [bibliaapi.com](https://bibliaapi.com/) and add it to the `env` block in `.mcp.json`. Bible-text tools need it, but Logos-local tools (notes, highlights, clippings, library catalog) work without it.
 
-**"Database not found"** - Logos isn't installed, or your data is at a non-standard path. Run `find ~/Library/Application\ Support/Logos4 -name "*.db" -maxdepth 5` to locate your databases and set `LOGOS_DATA_DIR`.
+**"Database not found"** - Logos isn't installed, or your data is at a non-standard path. Locate your databases (macOS: `find ~/Library/Application\ Support/Logos4 -name "*.db" -maxdepth 5`; Windows PowerShell: `Get-ChildItem $env:LOCALAPPDATA\Logos -Recurse -Filter *.db`) and set `LOGOS_DATA_DIR`.
 
 **Screenshot tool fails** - Check that your terminal app has Screen Recording permission (System Settings → Privacy & Security → Screen Recording) and that Xcode Command Line Tools are installed (`xcode-select --install`).
 
 **Tools don't appear in `/mcp`** - Restart Claude Code. The MCP server is loaded at startup from `.mcp.json`.
 
-**Logos doesn't open passages** - Make sure Logos Bible Software is running before using `navigate_passage`, `open_word_study`, or `open_factbook`.
+**Logos doesn't open passages** - Make sure Logos Bible Software is running before using the navigation tools. The link forms the server sends are listed under [Link formats](#link-formats). If a tool replies that "Logos did not confirm opening it", Logos is probably busy (still starting or indexing): a link can then start a second `Logos.exe` that opens nothing — wait until Logos responds, end the extra process, and try again.
+
+**"Logos's lookup table was not found"** - `open_factbook` and Topic Guides find entries in `AutoComplete.db`, which Logos builds when it first runs. Open Logos once and let it finish starting, or pass a knowledge-base ID such as `bk.#Moses` directly.
 
 **Book content is encrypted in local resource files** - Use `capture_panel_screenshot` to let AI read what is visible in Logos, and use `get_clippings` for text you've explicitly clipped/highlighted.
+
+## Limitations
+
+- **Word study** - `open_word_study` studies the word exactly as given (`lemma=lbs/<el|he|en>/<word>`): Greek and Hebrew must be in their own script, and a transliteration such as `agape` is studied as an English word. Verified on Verbum 55 (Windows). Other forms (`ref=` with `g:agape`, `q=g:agape`, `lemma.lbs/grc/ἀγάπη`, `en:healing`) open the guide empty on Logos 54.
+- **Bible and Books search** - `search_all` with `kind: "bible"` or `"books"` reuses the resource scope last chosen in that Logos search tab, so results may be limited to it.
+- **Sermon Starter Guide** - opens via link, but without the requested theme: Logos ignores the subject in the link.
+- **Windows** - `read_panel_text` and `read_resource_at` are macOS only (they drive the mouse and clipboard through macOS APIs). Everything else works on Windows, including `get_logos_state` window titles and `capture_panel_screenshot`.
 
 ## License
 

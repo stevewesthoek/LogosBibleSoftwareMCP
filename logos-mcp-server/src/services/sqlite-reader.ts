@@ -1,12 +1,15 @@
-import Database from "better-sqlite3";
-import { existsSync } from "fs";
 import { DB_PATHS } from "../config.js";
 import { formatCanonicalReference, parseLogosAnchorJson, parseLogosRawReference, referencesOverlap } from "../domain/logos-reference.js";
 import { stripRichText } from "../utils/strip-markup.js";
-import { decodeClippingBlob, extractClippingText } from "../utils/clippings.js";
+import { decodeLogosBlob, extractClippingText } from "../utils/clippings.js";
 import { getResourceTitles } from "./catalog-reader.js";
+import { existsSync } from "node:fs";
+import type Database from "better-sqlite3";
+import { openDb, escapeLike, hasTable } from "./db.js";
+import { parseLogosBibleRef } from "./logos-books.js";
 import { extractBibleReferences } from "./reference-parser.js";
 import type {
+  ParsedReference,
   ClippingResult,
   HighlightResult,
   FavoriteResult,
@@ -16,18 +19,6 @@ import type {
   ReadingListItem,
   ReadingProgress,
 } from "../types.js";
-
-function openDb(path: string): Database.Database {
-  if (!existsSync(path)) {
-    throw new Error(`Database not found: ${path}`);
-  }
-  return new Database(path, { readonly: true, fileMustExist: true });
-}
-
-// Escape LIKE wildcards in user input so "%" and "_" match literally.
-function escapeLike(s: string): string {
-  return s.replace(/[\\%_]/g, "\\$&");
-}
 
 // ─── Highlights ──────────────────────────────────────────────────────────────
 
@@ -47,6 +38,7 @@ export function getUserHighlights(options: {
   passage?: string;
   limit?: number;
 } = {}): HighlightResult[] {
+  rejectInvalidPassage(options.passage);
   return getUserHighlightsWithStatus(options).items;
 }
 
@@ -112,12 +104,12 @@ export function getUserHighlightsWithStatus(options: {
   }
   if (options.passage) {
     results = results.filter((highlight) => {
-      const reference = highlight.anchorReference ?? parseAnchorReference(highlight.textRange);
-      if (!reference) {
+      const references = canonicalAnchors(highlight.rawReferences, highlight.anchorReference ?? parseAnchorReference(highlight.textRange));
+      if (!references.length) {
         warnings.add("reference_unresolved");
         return false;
       }
-      return referencesOverlap(reference, options.passage!);
+      return references.some(reference => referencesOverlap(reference, options.passage!));
     });
   }
   if (options.query) {
@@ -177,6 +169,8 @@ export function queryVisualMarkupHighlightsFromDatabase(
     styleName: row.MarkupStyleName,
     syncDate: row.SyncDate,
     anchorReference: parseAnchorReference(row.SavedTextRange),
+    reference: parseAnchorReference(row.SavedTextRange),
+    rawReferences: parseAnchorRawReferences(row.SavedTextRange),
     annotation: null,
     resourceTitle: null,
   }));
@@ -186,18 +180,12 @@ export function getHighlightsFromNotesDatabase(
   db: Database.Database,
   options: { resourceId?: string; styleName?: string; query?: string; limit?: number },
 ): HighlightResult[] {
-  const hasFacetReferences = Boolean(db.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'NoteAnchorFacetReferences'",
-  ).get());
   let sql = `
     SELECT n.NoteId, n.ExternalId, n.ContentRichText, n.AnchorsJson,
-           ${hasFacetReferences ? "f.Reference" : "NULL"} AS FacetReference,
-           r.ResourceId,
-           s.Name AS StyleName, n.ModifiedDate
+           r.ResourceId, s.Name AS StyleName, n.ModifiedDate
     FROM Notes n
     LEFT JOIN NoteStyles s ON n.NoteStyleId = s.NoteStyleId
     LEFT JOIN ResourceIds r ON n.AnchorResourceIdId = r.ResourceIdId
-    ${hasFacetReferences ? "LEFT JOIN NoteAnchorFacetReferences f ON f.NoteId = n.NoteId AND f.BibleBook IS NOT NULL" : ""}
     WHERE n.Kind = 1 AND n.IsDeleted = 0 AND n.IsTrashed = 0
   `;
   const params: unknown[] = [];
@@ -222,26 +210,82 @@ export function getHighlightsFromNotesDatabase(
     ExternalId: string | null;
     ContentRichText: string | null;
     AnchorsJson: string | null;
-    FacetReference: string | null;
     ResourceId: string | null;
     StyleName: string | null;
     ModifiedDate: string | null;
   }>;
+  const refs = getFacetReferences(db, rows.map(row => row.NoteId));
   return rows.map((row) => {
-    const facetReference = row.FacetReference ? parseLogosRawReference(row.FacetReference) : null;
+    const anchors = describeAnchors(refs.get(row.NoteId), row.AnchorsJson);
+    const raw = anchors.rawReferences[0];
     return {
       sourceId: row.ExternalId ?? String(row.NoteId),
       resourceId: row.ResourceId ?? "",
-      textRange: row.FacetReference ?? row.AnchorsJson ?? "",
+      textRange: raw ?? row.AnchorsJson ?? "",
       styleName: row.StyleName ?? "",
       syncDate: row.ModifiedDate,
-      anchorReference: facetReference
-        ? formatCanonicalReference(facetReference)
-        : parseAnchorReference(row.AnchorsJson),
+      anchorReference: canonicalAnchors(anchors.rawReferences, parseAnchorReference(row.AnchorsJson))[0] ?? null,
+      reference: anchors.reference,
+      rawReferences: anchors.rawReferences,
       annotation: stripRichText(row.ContentRichText),
       resourceTitle: null,
     };
   });
+}
+
+// Logos 54+ keeps each anchor's Bible reference in NoteAnchorFacetReferences
+// (design doc F2). Returns NoteId -> raw references in anchor order; empty
+// when the table is absent (older installs) or no ids are given.
+function getFacetReferences(db: Database.Database, noteIds: number[]): Map<number, string[]> {
+  const refs = new Map<number, string[]>();
+  if (noteIds.length === 0 || !hasTable(db, "NoteAnchorFacetReferences")) return refs;
+  const CHUNK = 500; // stay well under SQLite's bound-parameter limit
+  for (let i = 0; i < noteIds.length; i += CHUNK) {
+    const chunk = noteIds.slice(i, i + CHUNK);
+    const rows = db
+      .prepare(`
+        SELECT NoteId, Reference FROM NoteAnchorFacetReferences
+        WHERE NoteId IN (${chunk.map(() => "?").join(", ")})
+        ORDER BY NoteId, AnchorIndex, NoteAnchorFacetReferenceId
+      `)
+      .all(...chunk) as Array<{ NoteId: number; Reference: string }>;
+    for (const r of rows) {
+      const list = refs.get(r.NoteId) ?? [];
+      list.push(r.Reference);
+      refs.set(r.NoteId, list);
+    }
+  }
+  return refs;
+}
+
+// Readable and raw Bible references for a note's or highlight's anchors: the
+// facet table first (unmapped books keep their raw string), else AnchorsJson.
+function describeAnchors(
+  facetRefs: string[] | undefined,
+  anchorsJson: string | null
+): { reference: string | null; rawReferences: string[] } {
+  const rawReferences = facetRefs?.length ? facetRefs : parseAnchorRawReferences(anchorsJson);
+  return {
+    reference: rawReferences.length ? rawReferences.map(raw => {
+      const parsed = parseLogosRawReference(raw);
+      return parsed ? formatCanonicalReference(parsed) : raw;
+    }).join("; ") : null,
+    rawReferences,
+  };
+}
+
+function canonicalAnchors(raws: string[], fallback: string | null | undefined): string[] {
+  const anchors = raws.flatMap(raw => {
+    const parsed = parseLogosRawReference(raw);
+    return parsed ? [formatCanonicalReference(parsed)] : [];
+  });
+  return anchors.length || !fallback ? anchors : [fallback];
+}
+
+function rejectInvalidPassage(passage?: string): void {
+  if (passage && !referencesOverlap(passage, passage)) {
+    throw new Error(`Cannot use "${passage}" as a passage filter. Give a book, chapter, or verse range.`);
+  }
 }
 
 // Resolve resource titles lazily and batched: one catalog lookup per distinct
@@ -541,9 +585,9 @@ export function getClippingsFromDatabase(
       resourceId: r.ResourceId,
       createdDate: r.CreatedDate,
       collectionTitle: r.CollectionTitle,
-      title: extractClippingText(decodeClippingBlob(r.TitleBlob)),
-      content: extractClippingText(decodeClippingBlob(r.ContentBlob)),
-      notes: extractClippingText(decodeClippingBlob(r.NotesBlob)),
+      title: extractClippingText(decodeLogosBlob(r.TitleBlob)),
+      content: extractClippingText(decodeLogosBlob(r.ContentBlob)),
+      notes: extractClippingText(decodeLogosBlob(r.NotesBlob)),
       tags: r.Tags,
     }));
     let matches = mapped;
@@ -601,8 +645,10 @@ export interface NoteResult {
   notebookTitle: string | null;
   anchorsJson: string | null;
   tagsJson: string | null;
-  /** Best-effort human-readable Bible reference parsed from anchorsJson (null when not parseable). */
+  /** Readable Bible reference(s) the note is anchored to, "; "-joined (null when none). Facet table first, then AnchorsJson. */
   anchorReference: string | null;
+  /** Raw Logos references behind anchorReference, e.g. "bible.65.9.35". */
+  anchorRawReferences: string[];
   /** Tags parsed from tagsJson (empty array on parse failure). */
   tags: string[];
 }
@@ -629,6 +675,7 @@ export function getUserNotes(options: {
   query?: string;
   passage?: string;
 } = {}): NoteResult[] {
+  rejectInvalidPassage(options.passage);
   return getUserNotesWithStatus(options).items;
 }
 
@@ -682,16 +729,11 @@ export function getUserNotesFromDatabase(
     params.push(`%${escapeLike(options.notebookTitle)}%`);
   }
 
-  if (options.query) {
-    sql += " AND (n.ContentRichText LIKE ? ESCAPE '\\' OR nb.Title LIKE ? ESCAPE '\\' OR n.TagsJson LIKE ? ESCAPE '\\')";
-    const query = `%${escapeLike(options.query)}%`;
-    params.push(query, query, query);
-  }
-
   sql += " ORDER BY n.ModifiedDate DESC, n.NoteId DESC";
-
-  const pageSize = options.passage ? NOTE_PAGE_SIZE : limit + 1;
-  const scanLimit = options.passage ? NOTE_SCAN_LIMIT : limit + 1;
+  const scoped = Boolean(options.passage || options.query?.trim());
+  const needle = options.query?.trim().toLowerCase();
+  const pageSize = scoped ? NOTE_PAGE_SIZE : limit + 1;
+  const scanLimit = scoped ? NOTE_SCAN_LIMIT : limit + 1;
   const pageQuery = db.prepare(`${sql} LIMIT ? OFFSET ?`);
   const results: NoteResult[] = [];
   const warnings = new Set<string>();
@@ -715,30 +757,38 @@ export function getUserNotesFromDatabase(
       hasMoreRows = false;
       break;
     }
+    const facetRefs = getFacetReferences(db, rows.map((r) => r.NoteId));
 
     const notes = rows
-      .map((r) => ({
-        noteId: r.NoteId,
-        externalId: r.ExternalId,
-        content: stripRichText(r.ContentRichText),
-        createdDate: r.CreatedDate,
-        modifiedDate: r.ModifiedDate,
-        notebookTitle: r.NotebookTitle,
-        anchorsJson: r.AnchorsJson,
-        tagsJson: r.TagsJson,
-        anchorReference: parseAnchorReference(r.AnchorsJson),
-        tags: parseTagsJson(r.TagsJson),
-      }))
+      .map((r) => {
+        const anchors = describeAnchors(facetRefs.get(r.NoteId), r.AnchorsJson);
+        return {
+          noteId: r.NoteId,
+          externalId: r.ExternalId,
+          content: stripRichText(r.ContentRichText),
+          createdDate: r.CreatedDate,
+          modifiedDate: r.ModifiedDate,
+          notebookTitle: r.NotebookTitle,
+          anchorsJson: r.AnchorsJson,
+          tagsJson: r.TagsJson,
+          anchorReference: anchors.reference,
+          anchorRawReferences: anchors.rawReferences,
+          tags: parseTagsJson(r.TagsJson),
+        };
+      })
       .filter((n) => n.content !== null);
 
-    let matches = notes;
+    let matches = needle ? notes.filter(note =>
+      [note.content, note.notebookTitle, ...note.tags].some(text => text?.toLowerCase().includes(needle)),
+    ) : notes;
     if (options.passage) {
-      matches = notes.filter((note) => {
-        if (!note.anchorReference) {
+      matches = matches.filter((note) => {
+        const anchors = canonicalAnchors(note.anchorRawReferences ?? [], parseAnchorReference(note.anchorsJson));
+        if (!anchors.length) {
           warnings.add("reference_unresolved");
           return false;
         }
-        return referencesOverlap(note.anchorReference, options.passage!);
+        return anchors.some(anchor => referencesOverlap(anchor, options.passage!));
       });
     }
     results.push(...matches);
@@ -757,10 +807,10 @@ export function getUserNotesFromDatabase(
   }
 
   const items = results.slice(0, limit);
-  if (results.length > limit || (!options.passage && hasMoreRows)) {
+  if (results.length > limit || (!scoped && hasMoreRows)) {
     warnings.add("result_limit_reached");
   }
-  if (options.passage && scanned >= scanLimit && hasMoreRows && results.length <= limit) {
+  if (scoped && scanned >= scanLimit && hasMoreRows && results.length <= limit) {
     warnings.add("candidate_scan_limit");
   }
 
@@ -792,6 +842,31 @@ export function parseAnchorReference(anchorsJson: string | null): string | null 
 }
 
 // ─── Anchor / Tag JSON parsing ───────────────────────────────────────────────
+
+// ─── Anchor / Tag JSON parsing ───────────────────────────────────────────────
+
+// Raw Bible reference strings ("bible.66.8.28") from a note's AnchorsJson, in
+// anchor order. Empty when the JSON is missing/malformed. Never throws.
+export function parseAnchorRawReferences(anchorsJson: string | null): string[] {
+  if (!anchorsJson) return [];
+  let anchors: unknown;
+  try {
+    anchors = JSON.parse(anchorsJson);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(anchors)) return [];
+
+  const raws: string[] = [];
+  for (const anchor of anchors) {
+    if (typeof anchor !== "object" || anchor === null) continue;
+    const reference = (anchor as Record<string, unknown>).reference;
+    if (typeof reference !== "object" || reference === null) continue;
+    const raw = (reference as Record<string, unknown>).raw;
+    if (typeof raw === "string" && parseLogosBibleRef(raw)) raws.push(raw);
+  }
+  return raws;
+}
 
 // Tags from a note's TagsJson, e.g. [{"plain":{"text":"faith"}}] -> ["faith"].
 // Returns an empty array when the JSON is missing/malformed. Never throws.

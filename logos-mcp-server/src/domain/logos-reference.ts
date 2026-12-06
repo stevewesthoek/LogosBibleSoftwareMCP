@@ -48,6 +48,11 @@ function isPositiveInteger(value: number): boolean {
 
 /** Parse a Logos Bible anchor without guessing unsupported book numbering. */
 export function parseLogosRawReference(raw: string): LogosParsedReference | null {
+  const bookOnly = raw.match(/^bible(?:\+[a-z0-9_-]+)?\.(\d+)$/i);
+  if (bookOnly) {
+    const book = bookForLogosNumber(Number(bookOnly[1]));
+    return book ? { book, chapter: 1, endChapter: Number.MAX_SAFE_INTEGER } : null;
+  }
   const match = raw.match(BIBLE_RAW_RE);
   if (!match) return null;
 
@@ -86,6 +91,7 @@ export function parseLogosRawReference(raw: string): LogosParsedReference | null
 
 /** Convert parsed fields into the stable, full-name consumer representation. */
 export function formatCanonicalReference(reference: ParsedReference): string {
+  if (reference.chapter === 1 && reference.verse === undefined && reference.endChapter === Number.MAX_SAFE_INTEGER) return reference.book;
   let result = `${reference.book} ${reference.chapter}`;
   if (reference.verse !== undefined) result += `:${reference.verse}`;
   if (reference.endChapter !== undefined) {
