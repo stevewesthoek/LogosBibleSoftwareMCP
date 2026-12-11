@@ -4,7 +4,7 @@ import { stripRichText } from "../utils/strip-markup.js";
 import { decodeLogosBlob, extractClippingText } from "../utils/clippings.js";
 import { getResourceTitles } from "./catalog-reader.js";
 import { existsSync } from "node:fs";
-import type Database from "better-sqlite3";
+import type { SqliteDb } from "./sqlite.js";
 import { openDb, escapeLike, hasTable } from "./db.js";
 import { parseLogosBibleRef } from "./logos-books.js";
 import { extractBibleReferences } from "./reference-parser.js";
@@ -135,7 +135,7 @@ export function getUserHighlightsWithStatus(options: {
 }
 
 export function queryVisualMarkupHighlightsFromDatabase(
-  db: Database.Database,
+  db: SqliteDb,
   options: { resourceId?: string; styleName?: string; query?: string; limit?: number },
 ): HighlightResult[] {
   let sql = "SELECT SyncId, ResourceId, SavedTextRange, MarkupStyleName, SyncDate FROM Markup WHERE IsDeleted = 0";
@@ -177,7 +177,7 @@ export function queryVisualMarkupHighlightsFromDatabase(
 }
 
 export function getHighlightsFromNotesDatabase(
-  db: Database.Database,
+  db: SqliteDb,
   options: { resourceId?: string; styleName?: string; query?: string; limit?: number },
 ): HighlightResult[] {
   let sql = `
@@ -236,7 +236,7 @@ export function getHighlightsFromNotesDatabase(
 // Logos 54+ keeps each anchor's Bible reference in NoteAnchorFacetReferences
 // (design doc F2). Returns NoteId -> raw references in anchor order; empty
 // when the table is absent (older installs) or no ids are given.
-function getFacetReferences(db: Database.Database, noteIds: number[]): Map<number, string[]> {
+function getFacetReferences(db: SqliteDb, noteIds: number[]): Map<number, string[]> {
   const refs = new Map<number, string[]>();
   if (noteIds.length === 0 || !hasTable(db, "NoteAnchorFacetReferences")) return refs;
   const CHUNK = 500; // stay well under SQLite's bound-parameter limit
@@ -519,7 +519,7 @@ const CLIPPING_SCAN_LIMIT = 10_000;
 
 /** Query a caller-owned database for fixture tests; the production opener is read-only. */
 export function getClippingsFromDatabase(
-  db: Database.Database,
+  db: SqliteDb,
   options: {
     resourceId?: string;
     tag?: string;
@@ -695,7 +695,7 @@ export function getUserNotesWithStatus(options: {
 
 /** Query a caller-owned database; exported so the SQL and filtering contract can be fixture-tested. */
 export function getUserNotesFromDatabase(
-  db: Database.Database,
+  db: SqliteDb,
   options: {
     notebookTitle?: string;
     limit?: number;

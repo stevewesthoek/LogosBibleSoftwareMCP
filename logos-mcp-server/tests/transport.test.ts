@@ -55,10 +55,10 @@ describe("MCP transports", () => {
       await client.connect(transport);
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(35);
+      expect(names).toHaveLength(36);
       expect(names).toEqual(expect.arrayContaining([
         "read_panel_text", "get_sermons", "get_sermon", "read_resource_at",
-        "get_resource_reading_progress", "get_reading_history", "get_passage_lists", "find_passage_resources",
+        "get_resource_reading_progress", "get_reading_history", "get_passage_lists", "find_passage_resources", "start_socratic_bible_study",
       ]));
       expect(names).toContain("get_study_context");
       expect(names).toContain("search_personal_studies");
@@ -84,6 +84,7 @@ describe("MCP transports", () => {
         "search_personal_studies",
       ]);
       expect(listed.tools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
+      expect(client.getServerCapabilities()?.prompts).toBeUndefined();
 
       const health = await client.callTool({ name: "health", arguments: {} });
       const serializedHealth = JSON.stringify(health);
@@ -196,10 +197,10 @@ describe("MCP transports", () => {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
 
-      expect(names).toHaveLength(35);
+      expect(names).toHaveLength(36);
       expect(names).toEqual(expect.arrayContaining([
         "read_panel_text", "get_sermons", "get_sermon", "read_resource_at",
-        "get_resource_reading_progress", "get_reading_history", "get_passage_lists", "find_passage_resources",
+        "get_resource_reading_progress", "get_reading_history", "get_passage_lists", "find_passage_resources", "start_socratic_bible_study",
       ]));
       expect(names).toContain("get_user_notes");
       expect(names).toContain("get_user_highlights");
