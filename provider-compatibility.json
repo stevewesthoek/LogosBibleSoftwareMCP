@@ -4,6 +4,7 @@
   "providerVersion": "1.3.0",
   "upstream": {
     "repository": "https://github.com/robrawks/LogosBibleSoftwareMCP.git",
+    "repositoryStatus": "Not reachable since 2026-12-26 or earlier; kept as the source of baselineRevision",
     "baselineRevision": "6d4a4144df10b18516d78da34c10605ce265a72f",
     "productionTracksUpstreamMain": false
   },

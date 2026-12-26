@@ -62,10 +62,10 @@ claude mcp add --scope user logos-notes -- "$(command -v node)" "$(npm root -g)/
 Allow the app you run Claude Code in (Claude, Terminal or your editor) under
 System Settings > Privacy & Security > Accessibility. Then start a new session.
 
-### ChatGPT, personal and Business
+### ChatGPT Business
 
 ChatGPT reaches your Mac through OpenAI's Secure MCP Tunnel, with a connection
-of its own for each account. See [ChatGPT setup](../logos-mcp-server/docs/chatgpt.md#reading-and-changing-notes).
+of its own. See [ChatGPT setup](../logos-mcp-server/docs/chatgpt.md#reading-and-changing-notes).
 Your existing read-only connection stays as it is.
 
 ### Which client can do what
@@ -74,8 +74,8 @@ Your existing read-only connection stays as it is.
 |---|---|---|---|
 | Claude Code | Yes | Yes | Runs on this Mac |
 | Claude desktop extension | Yes | No | Contains the study server only |
-| ChatGPT, personal | Yes | Over its own tunnel, if your plan allows it | [Check your plan](../logos-mcp-server/docs/chatgpt.md#reading-and-changing-notes). Not yet tested live |
-| ChatGPT, Business | Yes | Yes, over its own tunnel | An admin or owner must add it. Not yet tested live |
+| ChatGPT, personal | Not tested | Not tested | [Depends on OpenAI and your plan](../logos-mcp-server/docs/chatgpt.md#personal-accounts) |
+| ChatGPT Business | Yes | Yes, over its own tunnel | An admin or owner must add it. Tested live on 2026-12-26 |
 
 Whichever client asks, someone has to click in the window on your Mac. A remote
 client can never approve its own request.
@@ -95,10 +95,11 @@ Then:
 
 1. A window shows every change, with the full text of each note and the passage it
    is attached to. For a deletion it lists what goes with it.
-2. Click the button to approve, or **Cancel**. Return also means Cancel. The
+2. Click the right-hand button to approve (**Make this change**, **Make 5 changes**
+   or **Move to trash**), or **Cancel** to its left. Return also means Cancel. The
    window closes by itself after 15 minutes, and that counts as no.
-3. Logos comes to the front. **Leave the mouse and keyboard alone** until your own
-   app returns. A note takes 15 to 25 seconds, anything else about 8.
+3. Logos comes to the front. **Take your hand off the mouse and keyboard at once**,
+   until your own app returns. If the mouse moves, the tool stops and says so. A note takes 15 to 25 seconds, anything else about 8.
 
 Each change is checked in Logos's database before the next one starts.
 
@@ -127,19 +128,44 @@ twice.
 
 ## Tools
 
-| Tool | What it does | Main parameters |
+Parameters in **bold** are required.
+
+| Reading tool | What it does | Parameters |
 |---|---|---|
 | `list_notebooks` | Lists notebooks with their IDs and counts | `includeTrash` |
-| `get_notebook` | One notebook and its notes | `notebook` (ID or exact title) |
-| `search_notes` | Finds notes by words, notebook or passage | `query`, `notebook`, `passage` |
-| `get_note` | One note in full | `noteId` |
-| `create_bible_study` | A notebook and its notes, in one approval | `notebook`, `notes` (`text`, `anchor`), `addToExisting` |
-| `create_notebook`, `rename_notebook`, `delete_notebook` | One notebook | `title`, `notebook` |
-| `create_note`, `update_note`, `move_note`, `delete_note` | One note | `notebook`, `noteId`, `text`, `anchor` |
-| `apply_note_changes` | Several changes in order | `operations` |
-| `preview_note_changes` | Names what changes would affect, without asking | `operations` |
-| `get_change_request` | Progress and results | `requestId`, `waitSeconds` |
-| `cancel_change_request` | Stops before the next change | `requestId` |
+| `get_notebook` | One notebook and its notes | **`notebook`**, `limit`, `offset` |
+| `search_notes` | Finds notes by words, notebook or passage | `query`, `notebook`, `passage`, `includeHighlights`, `limit`, `offset` |
+| `get_note` | One note in full | **`noteId`** |
+| `preview_note_changes` | Names what changes would affect, without asking or changing | **`operations`** |
+| `get_change_request` | Progress and results, of the latest request unless you name one | `requestId`, `waitSeconds` (up to 45) |
+
+| Changing tool | What it does | Parameters |
+|---|---|---|
+| `create_bible_study` | A notebook and up to 59 notes, in one approval | **`notebook`**, **`notes`** (each **`text`**, `anchor`), `addToExisting` |
+| `create_notebook` | A new notebook. The title must be free | **`title`** |
+| `rename_notebook` | A new title. It must be free | **`notebook`**, **`title`** |
+| `delete_notebook` | Moves a notebook and its notes to the trash | **`notebook`** |
+| `create_note` | A new note | **`notebook`**, **`text`**, `anchor` |
+| `update_note` | Replaces a note's whole text | **`noteId`**, **`text`** |
+| `move_note` | Moves a note to another notebook | **`noteId`**, **`notebook`** |
+| `delete_note` | Moves a note to the trash | **`noteId`** |
+| `apply_note_changes` | Up to 60 changes in order, in one approval | **`operations`** |
+| `cancel_change_request` | Stops a request before its next change | **`requestId`** |
+
+`notebook` is an ID or the exact title. `anchor` is a verse, passage or chapter,
+such as `Romans 8:28`. `limit` is 25 unless you set it, and 200 at most.
+
+Each entry in `operations` names its tool in `change`, with that tool's own
+parameters. A later entry can use a notebook that an earlier one creates:
+
+```json
+{
+  "operations": [
+    { "change": "create_notebook", "title": "Romans 8" },
+    { "change": "create_note", "notebook": "Romans 8", "anchor": "Romans 8:28", "text": "God works in all things." }
+  ]
+}
+```
 
 The first four are also in the study server. If two
 notebooks have the same title, use the ID to read them. To change anything in
@@ -172,7 +198,7 @@ To settle an unclear change:
 |---|---|
 | `version_not_checked` | See [After a Logos update](#after-a-logos-update) |
 | `no_accessibility` | Allow the app under Accessibility, then restart it |
-| `not_done` | Close extra Notes panels in Logos, leave the Mac alone, and try again |
+| `not_done` | Close extra Notes panels in Logos, leave the Mac alone, and try again. If it stopped because the mouse moved, a menu can still be open in Logos. The next request then also stops, with "the menu has no New note", and closes it. Ask once more |
 | `sync_pending` | Logos is still receiving notes. Wait a minute |
 | `changed_since_approval` | Something was edited while the window was open. Ask again |
 | `paused` | Three requests from ChatGPT in a row were refused, cancelled or not answered. It must wait 15 minutes |

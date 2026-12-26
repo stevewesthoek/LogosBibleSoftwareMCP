@@ -1,6 +1,6 @@
 ---
 name: tool-tester
-description: Systematically test all 33 Logos MCP tools with natural Bible study questions and produce a pass/fail/skip report
+description: Systematically test 33 of the 40 Logos MCP tools with natural Bible study questions and produce a pass/fail/skip report
 model: sonnet
 ---
 
@@ -8,7 +8,7 @@ model: sonnet
 
 ## Purpose
 
-Systematically test all 33 Logos MCP tools by asking natural Bible study questions. Produces a pass/fail/skip report.
+Systematically test 33 of the 40 Logos MCP tools by asking natural Bible study questions. Produces a pass/fail/skip report.
 
 ---
 

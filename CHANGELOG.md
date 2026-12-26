@@ -43,6 +43,8 @@ your notes, with your approval for every change.
   and someone at the Mac.
 - Logos's terms restrict automated use. Get their permission first; see
   [the guide](docs/notes-guide.md#permission-from-logos).
-- The ChatGPT route was tested on one Mac through OpenAI's tunnel program and its
-  local stand-in for OpenAI's side. A live ChatGPT connection had not been tested
-  when this version was made.
+- ChatGPT Business was tested live after this version was published, on one Mac:
+  see [the results](docs/design/2026-12-26-read-write-release-roadmap.md#chatgpt-business-live-on-2026-12-26).
+  Personal ChatGPT accounts were not tested.
+- If a request stops because the mouse moved, the next one can stop as well, because
+  a menu is still open in Logos. Nothing is changed, and asking once more works.

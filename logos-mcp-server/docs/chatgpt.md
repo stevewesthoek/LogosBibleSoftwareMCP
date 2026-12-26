@@ -19,7 +19,7 @@ The default profile remains the full local provider for compatibility. `LOGOS_MC
 
 ## Connect private ChatGPT
 
-Use the current OpenAI **Secure MCP Tunnel** flow for a private local server. It establishes outbound connectivity from the Mac, so no inbound port or public database endpoint is needed. Follow the current OpenAI instructions to create a tunnel and its runtime API key, run the tunnel client against the local MCP URL above, then add a private MCP app in a ChatGPT workspace that supports developer mode and Secure MCP Tunnel. Select the tunnel for that app and verify that discovery shows the three allowed tools.
+Use the current OpenAI **Secure MCP Tunnel** flow for a private local server. It establishes outbound connectivity from the Mac, so no inbound port or public database endpoint is needed. Follow the current OpenAI instructions to create a tunnel and its runtime API key, run the tunnel client against the local MCP URL above, then add a custom MCP server in ChatGPT, as in step 6 [below](#reading-and-changing-notes). Select the tunnel for it and verify that discovery shows the three allowed tools.
 
 Keep the tunnel runtime key in a local secret store or environment supplied at runtime. Never commit it, put it in a plugin package, or paste it into documentation. Associate the app only with the intended personal account/workspace; do not share a connection to personal study data broadly. Availability and UI steps depend on current account and workspace permissions; OpenAI may change the setup flow.
 
@@ -52,21 +52,23 @@ either.
    ```
 
 2. Allow `Logos Notes` under System Settings > Privacy & Security > Accessibility.
-3. Make a secret, `personal` or `business`. This prints the tunnel's options:
+3. Make a secret, `business` or `personal`. This prints the tunnel's options:
 
    ```bash
-   logos-notes chatgpt connect personal
+   logos-notes chatgpt connect business
    ```
 
-4. In the OpenAI platform, create a new tunnel with its own runtime key, for that
-   account or organization. Do not reuse the read-only one.
+4. In the OpenAI platform, create a new tunnel for that account or organization.
+   Do not reuse the read-only tunnel. Give it a runtime key of its own if you can:
+   if two tunnels share a key, revoking it stops both.
 5. Run `tunnel-client` with that tunnel, that key, and the options from step 3.
    They name the secret's file, so the secret itself is never typed or shown.
-6. In ChatGPT on the web, open **Plugins**, choose **+** > **Add custom MCP
-   server**, select **Tunnel** under Connection, choose the new tunnel and **No
-   authentication** (the tunnel already sends the secret). In a Business workspace
-   only an admin or owner can do this. Do not publish it to the workspace: anyone
-   with the plugin can read the notes.
+6. In ChatGPT on the web, open **Plugins** and choose **Add** > **Add custom MCP
+   server**. Give it a name, select **Tunnel** under Connection, and choose the new
+   tunnel and **No authentication** (the tunnel already sends the secret). Read and
+   accept the risk statement, create it, and choose **Connect**. In a Business
+   workspace only an admin or owner can do this. Do not publish it to the
+   workspace: anyone with the plugin can read the notes.
 7. Accept changes from ChatGPT:
 
    ```bash
@@ -76,18 +78,25 @@ either.
 Ask ChatGPT to list your notebooks, then to create a test notebook. The window
 names the account that asked.
 
-ChatGPT may ask its own question before a tool that changes something, and may
-block one it finds too risky. That comes on top of the window.
-
-**Which plans.** OpenAI's [help page](https://help.openai.com/en/articles/12584461)
-names Business, Enterprise and Edu for full support, including changes. Its
-[developer guide](https://developers.openai.com/api/docs/guides/developer-mode)
-names no plan limits. So on a personal plan, check that ChatGPT shows the changing
-tools after step 6; if it shows only the reading ones, that is OpenAI's limit.
-Checked on 2026-12-26; follow OpenAI's current instructions where they differ.
+ChatGPT can ask its own question first, such as **Allow once** before a deletion or a
+cancellation, and
+may block a tool it finds too risky. The window on your Mac comes after that.
 
 If ChatGPT ends a call early, the request goes on. Ask it to follow the request
 instead of sending it again.
+
+### Personal accounts
+
+Not tested, so do not count on it. OpenAI's
+[help page](https://help.openai.com/en/articles/12584461) names Business,
+Enterprise and Edu for full support, including changes. Its
+[developer guide](https://developers.openai.com/api/docs/guides/developer-mode)
+names no plan limits, and on 2026-12-26 a personal account on the Free plan did
+show the form for a custom MCP server with a tunnel. Whether such an account may
+then use the changing tools is up to OpenAI.
+
+To try it, follow the steps above with `personal`, a tunnel for that account and
+the account itself. Without them, no personal account can reach your notes.
 
 ## Privacy boundary
 
@@ -112,6 +121,11 @@ Logos data is read locally. The provider does not copy or synchronize the corpus
 - **Partial or unknown retrieval:** report the provider warning and completeness state; local databases or supported query coverage may be incomplete.
 - **ChatGPT cannot connect:** verify the private app is associated with the right tunnel/workspace, the provider is running in `remote-read-only` mode, the tunnel targets `/mcp`, and the account has the required developer-mode/tunnel permissions.
 
-## Verification boundary
+## What was tested
 
-Local provider transport and tool behavior can be tested without a live ChatGPT account or public tunnel. A live ChatGPT connection smoke test requires an eligible workspace plus tunnel ID/runtime key and must be reported separately; do not infer it passed from local MCP tests.
+Automated tests cover the read-only provider and the notes endpoint without
+ChatGPT. After the release of 1.3.0, the notes connection was also used from a real
+ChatGPT Business workspace on 2026-12-26: see the
+[results](../../docs/design/2026-12-26-read-write-release-roadmap.md#chatgpt-business-live-on-2026-12-26).
+A passing local test does not prove that a ChatGPT connection works; test yours
+from ChatGPT.

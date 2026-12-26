@@ -57,9 +57,29 @@ result.
 | 2 | Passed. Each of the seven operations also worked in Logos |
 | 3 | Passed, up to 6,905 characters in Logos. Two spaces in a row are refused, because Logos changes them |
 | 4 | Passed in Logos, including a study that stopped halfway, was reviewed and then continued without duplicates |
-| 5 | Claude Code passed. ChatGPT passed locally through the tunnel program; a live connection is a separate step after release |
+| 5 | Claude Code's registered command passed with the installed release. ChatGPT Business passed live, see below. Personal ChatGPT was not tested |
 | 6 | Passed on 2026-12-26 on throwaway content, all of it now in the Logos trash. No other note or notebook changed |
 | 7 | Passed: 726 tests, types, helpers, package, extension and privacy scan |
+
+### ChatGPT Business, live on 2026-12-26
+
+Done from a real Business workspace with the published version, on throwaway
+content that is now in the Logos trash. No other note or notebook changed.
+
+| Check | Result |
+|---|---|
+| List notebooks, preview changes, read a note | Passed |
+| Create a notebook and a note of three paragraphs on Romans 8:28, with Greek, Hebrew and an emoji | Passed. The text was saved exactly |
+| Move a notebook to the trash | Passed. ChatGPT asked its own question first |
+| **Cancel** in the window | Passed. Refused as `declined`, nothing changed. A script pressed the button |
+| `logos-notes chatgpt off` | Passed. Refused, nothing changed |
+| Mouse moved after approving | Stopped twice before the change. The request after one of them also stopped, because a menu was still open; the next one worked |
+
+A batch of three deletions, sent with Claude Code's registered command, stopped
+after two because Logos was slow to show the third notebook. The same request sent
+again did only the third.
+
+### Defects found
 
 An independent review found ten defects, all corrected. The live acceptance found one
 more: Logos discards an empty note without an anchor when its panel closes. Installing

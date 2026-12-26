@@ -11,7 +11,7 @@ your notes. You approve every change in a window on your Mac.
 ## Files
 
 - `logos-mcp-server-1.3.0.tgz`: both servers, for Claude Code and ChatGPT. See
-  [Reading and changing your Logos notes](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/v1.3.0/docs/notes-guide.md).
+  [Reading and changing your Logos notes](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/main/docs/notes-guide.md).
 - `logos-bible-1.3.0.mcpb`: the Claude desktop extension. It reads, and does not
   change notes.
 
@@ -22,6 +22,7 @@ your notes. You approve every change in a window on your Mac.
 - Changing notes needs macOS, Logos 56.0.0.0242 and you at the Mac. It is off until
   you turn it on, and `logos-notes off` stops it for every client.
 - Notes are plain text. Replacing a formatted note removes its formatting.
-- A live ChatGPT connection was not tested for this release.
+- ChatGPT Business was tested live after publication. Personal ChatGPT accounts were
+  not tested.
 
-[All changes](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/v1.3.0/CHANGELOG.md)
+[All changes](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/main/CHANGELOG.md)
