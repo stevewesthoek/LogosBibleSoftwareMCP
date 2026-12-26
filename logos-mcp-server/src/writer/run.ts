@@ -33,6 +33,8 @@ const SAVE_WAIT_MS = 15_000;
 const POLL_MS = 250;
 /** How long a request waits while the owner is using Logos. */
 const IN_USE_WAIT_MS = 10 * 60_000;
+/** How often one request goes back to waiting after the owner stepped in. */
+const MAX_INTERRUPTIONS = 20;
 /** A late autosave or autocorrection would show up within this time. */
 const SETTLE_MS = 1_000;
 
@@ -141,8 +143,10 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
       }
       journal.append({ id, state: "running" });
 
+      let interruptions = 0;
       /** Waits while the owner is using Logos, so neither gets in the other's way. */
-      const ownerAway = async () => {
+      const ownerAway = async (interrupted = false) => {
+        if (interrupted && ++interruptions > MAX_INTERRUPTIONS) throw new Stop("logos_in_use", "Logos was used too often during the changes. Submit the request again when Logos is not needed.");
         const until = deps.now() + IN_USE_WAIT_MS;
         let waited = false;
         while ((await ui.status()).frontApp === LOGOS_APP) {
@@ -188,6 +192,7 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
           if (error instanceof InUse) {
             // Nothing was changed yet. It starts over, with every check, once the owner has left Logos.
             step(index, "not_done", { reason: code });
+            await ownerAway(true);
             queue.unshift(next);
             continue;
           }
@@ -268,7 +273,7 @@ class OneChange {
     private readonly before: Fingerprints,
     private readonly db: NotesDatabase,
     private readonly deps: RunDeps,
-    private readonly ownerAway: () => Promise<void>,
+    private readonly ownerAway: (interrupted?: boolean) => Promise<void>,
   ) {}
 
   private async act(step: () => Promise<StepReply>): Promise<void> {
@@ -280,7 +285,7 @@ class OneChange {
       this.mayHaveChanged = earlier;
       if (!earlier) throw new InUse("logos_in_use", "Logos was being used.");
       // The note exists by now, so this change is finished rather than started over.
-      await this.ownerAway();
+      await this.ownerAway(true);
       return this.act(step);
     }
     if (reply.outcome === "not_done") {

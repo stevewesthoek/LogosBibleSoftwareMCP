@@ -44,7 +44,7 @@ func fail(_ detail: String) -> Never {
 
 guard let input = try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: String],
       let command = input["command"] else { fail("the request could not be read") }
-deadline += Double(input["text"]?.utf16.count ?? 0) * 0.005
+deadline += Double(input["text"]?.utf16.count ?? 0) * 0.015
 func value(_ key: String) -> String {
   guard let v = input[key] else { fail("the request has no \(key)") }
   return v
@@ -189,7 +189,7 @@ func address(_ event: CGEvent, _ point: CGPoint, to window: (id: Int, frame: CGR
  * only take the cursor and keys then. The front app and its keyboard stay the owner's.
  */
 func tellActive(_ active: Bool) {
-  guard let window = windowAt(CGPoint(x: frame(mainWindow()).midX, y: frame(mainWindow()).minY + 5)) else { fail("Logos has no visible window") }
+  guard let window = windowAt(CGPoint(x: frame(mainWindow()).midX, y: frame(mainWindow()).minY + 5)) else { fail("the Logos window is not on the desktop in use. It can stay behind other windows") }
   let event = NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.id, context: nil,
                                  subtype: (active ? NSEvent.EventSubtype.applicationActivated : .applicationDeactivated).rawValue, data1: 0, data2: 0)
   guard let sent = event?.cgEvent else { fail("this macOS does not support working in the background") }
@@ -735,8 +735,11 @@ case "enterText":
   func hasCursor() -> Bool { focused().map { isInside($0, body) } ?? false }
   // In the background a cursor can be shown before Logos takes keys. A click settles it.
   if background || wait(1.5, { hasCursor() ? true : nil }) == nil {
-    let f = frame(body)
-    click(CGPoint(x: f.minX + 30, y: f.minY + 9), "the note's text")
+    let f = frame(body), shown = f.intersection(activePanel().map(frame) ?? .null)
+    guard !shown.isNull, shown.height > 0 else { fail("the note's text is not visible") }
+    // The start of a long note can be scrolled away. Then the margin is clicked, where no link can be.
+    let start = CGPoint(x: f.minX + 30, y: f.minY + 9)
+    click(shown.contains(start) ? start : CGPoint(x: f.minX + 3, y: shown.midY), "the note's text")
   }
   guard wait(1.5, { hasCursor() ? true : nil }) != nil else { fail("the note's text did not take the cursor") }
   if !current.isEmpty { choose("Select All"); pause(0.3) }
@@ -785,7 +788,7 @@ const BINARY = "logos-notes-ui";
 const STATUS_TIMEOUT_MS = 20_000;
 const STEP_TIMEOUT_MS = 75_000;
 /** Text is typed in the background, so a long one needs longer. The helper allows itself the same. */
-const TYPING_MS_PER_CHARACTER = 5;
+const TYPING_MS_PER_CHARACTER = 15;
 
 /** How Logos writes a passage in its own fields. */
 export function shownReference(reference: string): string {

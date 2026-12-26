@@ -36,6 +36,8 @@ export class FakeLogos implements NotesUi {
   onSleep = () => {};
   open = true;
   mode = "";
+  /** How often the next steps find the owner in Logos. */
+  interruptions = 0;
   databases = [this.dbPath];
   cancel = new AbortController();
   /** Runs before the named step changes anything. */
@@ -82,6 +84,10 @@ export class FakeLogos implements NotesUi {
   private step(name: keyof NotesUi, detail: string, change: () => void): Promise<StepReply> {
     this.calls.push(`${name}:${detail}`);
     this.before[name]?.();
+    if (this.interruptions > 0) {
+      this.interruptions--;
+      return Promise.resolve({ outcome: "in_use", detail: "Logos is being used" });
+    }
     const reply = this.replies[name] ?? DONE;
     if (reply.outcome !== "not_done") change();
     this.after[name]?.();
