@@ -277,36 +277,61 @@ func isInside(_ e: AXUIElement, _ outer: AXUIElement) -> Bool {
   return false
 }
 
-/** Types text a few characters at a time, straight into Logos. The clipboard is not used. */
-func enterKeys(_ text: String, changes: Bool, until arrived: () -> Bool) -> Bool {
-  requireFront()
+/** The pieces a line is typed in. Logos rewrites a quote or list mark that ends a piece, so pieces end between letters where they can. */
+func pieces(_ line: String) -> [String] {
+  var found: [String] = [], part = "", size = 0, safe: String.Index?
+  for character in line {
+    let units = String(character).utf16.count
+    if size + units > 16, !part.isEmpty {
+      let cut = safe ?? part.endIndex
+      found.append(String(part[..<cut]))
+      part = String(part[cut...])
+      size = part.utf16.count
+      safe = nil
+    }
+    if character.isLetter, part.last?.isLetter == true { safe = part.endIndex }
+    part.append(character)
+    size += units
+  }
+  return part.isEmpty ? found : found + [part]
+}
+/**
+ * Types text straight into Logos. The clipboard is not used. Every piece is
+ * sent only while the cursor is still where it should be and the owner is not
+ * in Logos, so nothing can end up in another note.
+ */
+func enterKeys(_ text: String, changes: Bool, at place: () -> Bool, until arrived: () -> Bool) -> Bool {
+  func check() {
+    if inFront() { fail("Logos was used while the text was being entered") }
+    if !place() { fail("the cursor moved while the text was being entered") }
+  }
+  func send(_ piece: String) {
+    let units = Array(piece.utf16)
+    for down in [true, false] {
+      guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { fail("a key could not be pressed") }
+      event.flags = []
+      event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+      deliver(event)
+    }
+    pause(0.012)
+  }
+  check()
   if changes { changed = true }
   for (index, line) in text.components(separatedBy: "\n").enumerated() {
-    if index > 0 { press(36) }
-    var part: [UInt16] = []
-    func flush() {
-      guard !part.isEmpty else { return }
-      for down in [true, false] {
-        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { fail("a key could not be pressed") }
-        event.flags = []
-        event.keyboardSetUnicodeString(stringLength: part.count, unicodeString: part)
-        deliver(event)
-      }
-      part = []
-      pause(0.012)
+    if index > 0 { check(); press(36) }
+    for piece in pieces(line) {
+      check()
+      if piece.last!.isLetter { send(piece); continue }
+      // A letter after it keeps the last character as it is, and is taken away again.
+      send(piece + "x")
+      press(51)
     }
-    for character in line {
-      let units = Array(String(character).utf16)
-      if part.count + units.count > 16 { flush() }
-      part += units
-    }
-    flush()
   }
   return wait(15, { arrived() ? true : nil }) != nil
 }
 /** Puts text where the cursor is. */
-func enter(_ text: String, changes: Bool, until arrived: () -> Bool) -> Bool {
-  background ? enterKeys(text, changes: changes, until: arrived) : paste(text, changes: changes, until: arrived)
+func enter(_ text: String, changes: Bool, at place: () -> Bool, until arrived: () -> Bool) -> Bool {
+  background ? enterKeys(text, changes: changes, at: place, until: arrived) : paste(text, changes: changes, until: arrived)
 }
 
 /** Pastes plain text, and gives the clipboard back afterwards. */
@@ -577,7 +602,7 @@ func enterTitle(from current: String?, _ title: String) {
   choose("Select All")
   pause(0.2)
   // Leaving the field can also save what is in it.
-  guard enter(title, changes: true, until: { string(f, "AXValue") == title }), let now = focused(), CFEqual(now, f) else { fail("the title was not entered exactly") }
+  guard enter(title, changes: true, at: { focused().map { CFEqual($0, f) } ?? false }, until: { string(f, "AXValue") == title }), let now = focused(), CFEqual(now, f) else { fail("the title was not entered exactly") }
   press(36, changes: true)
   guard wait(4, { () -> Bool? in
     guard let panel = activePanel() else { return nil }
@@ -713,7 +738,7 @@ case "enterText":
   // With the same letters as before, only the punctuation shows that the new
   // text is there. Until then the clipboard must not be given back.
   let sameLetters = !current.isEmpty && letters(text) == letters(current)
-  guard enter(text, changes: true, until: { editor().flatMap { e in e.body.map { sameLetters ? e.showsExactly(text, in: $0) : e.shows(text, in: $0) } } ?? false }) else { fail("Logos did not show the new text") }
+  guard enter(text, changes: true, at: hasCursor, until: { editor().flatMap { e in e.body.map { sameLetters ? e.showsExactly(text, in: $0) : e.shows(text, in: $0) } } ?? false }) else { fail("Logos did not show the new text") }
   waitUntilSaved()
   finish()
 
