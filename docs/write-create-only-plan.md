@@ -34,6 +34,43 @@ record the precise missing signal. A higher-reasoning model cannot resolve
 an unobserved UI binding. Defer independent review until there is concrete
 new evidence or a design decision that warrants it.
 
+## Follow-up with the Disposable notebook selected
+
+The Notes accessibility subtree explicitly showed `Notebook: Disposable (1
+result)`, a notebook button labeled `Disposable 1 note`, and an editor
+notebook control labeled `Disposable` next to `Set Notebook`. This confirms
+the view filter and the displayed editor's notebook assignment. The app
+reported one note, so the empty-notebook prerequisite was not met in the
+observed state. No note content was inspected.
+
+The separate `New note` control still had an unknown role and no listed
+secondary action in the returned tree. Neither the filter nor the current
+editor's assignment establishes the destination of a new note before
+invocation. A supported creation action, exact creation destination, and
+Reference-anchor route remain unverified. Gate A remains blocked. No
+interaction was sent to Logos during this follow-up.
+
+## Vendor-documented destination rule
+
+The [Logos Notes Tool guide](https://support.logos.com/hc/en-us/articles/360017978372-Record-Your-Insights-Using-Notes)
+documents selecting a notebook in Notes and invoking that panel's New note
+control to create a note in that notebook. Combined with the observed single
+Disposable notebook filter, this establishes Disposable as the expected
+destination for the documented workflow. It is not a runtime readback of
+the pending creation target or proof of the control's Accessibility action.
+
+The same guide describes plain New note as creating an unanchored note.
+A Scripture Reference therefore needs a separately verified route. The
+guide also describes a context-menu creation route that names the target
+notebook explicitly. Treat that as a candidate for later read-only menu
+inspection. Opening a menu and invoking its notebook creation item are
+distinct steps, and the latter requires approval.
+
+Gate A remains blocked for automated creation: the snapshot exposed no
+usable semantic action for the control, Logos reported one existing note in
+Disposable, and the Reference route is unverified. No action was sent to
+Logos in this documentation check.
+
 ## Gate A: qualify the route
 
 - Verify the live Logos account, application version, interactive session,
