@@ -71,6 +71,23 @@ usable semantic action for the control, Logos reported one existing note in
 Disposable, and the Reference route is unverified. No action was sent to
 Logos in this documentation check.
 
+## Live context-menu inspection attempt
+
+The Logos window showed the Disposable notebook selected with one result
+and a Bible resource open beside it. Native computer use could capture the
+window and read its Accessibility tree. The right-click to open the Bible
+context menu failed with `noWindowsAvailable`. After confirming the window
+still responded to Accessibility reads, a retry returned the same error.
+The menu did not open, so simultaneous visibility of the Scripture Reference
+and the exact notebook was not verified. No creation command was invoked
+and no notes were changed.
+
+For the next read-only check, the owner can open the Bible context menu
+and select the Reference context on the left if available. Inspect whether
+the Add note section names Disposable in that same state. Leave the
+notebook creation command untouched. The documented menu route remains a
+candidate; the live destination and anchor pairing remains unverified.
+
 ## Gate A: qualify the route
 
 - Verify the live Logos account, application version, interactive session,
