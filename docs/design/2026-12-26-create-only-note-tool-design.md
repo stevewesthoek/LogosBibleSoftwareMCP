@@ -43,7 +43,8 @@ is too few runs to state a reliability rate.
 **Test A, 500 characters with every ASCII symbol: failed safely.** Logos turned a
 straight quote into a curly one as it was typed. The next check saw text that had
 not been typed, paused, found no recovery and stopped. The partial note holds the
-first 66 characters. The result was `needs_review`.
+first 66 characters. The result was `needs_review`. The owner later recorded
+its review in the dialog.
 
 - *Response.* Accepting the change would save text the owner did not approve.
   The tool now refuses, before the dialog, any text that live notes have not
@@ -117,12 +118,11 @@ settings, journal or helper, or click the dialog.
    interface, sending results to an AI service, and its conditions or expiry.
 3. A decision on whether text without quotes and apostrophes is useful enough.
    If not, each addition needs a live test.
-4. Resolution of the open request from Test A.
-5. A decision to register the server with an AI client on this Mac only, with
+4. A decision to register the server with an AI client on this Mac only, with
    installation and update steps. None exist. It must stay out of the remote
    profile, and must not run alongside the study server's interface tools, which
    do not know its lock.
-6. Requalification for each new Logos version.
+5. Requalification for each new Logos version.
 
 ## Scope of version 1
 

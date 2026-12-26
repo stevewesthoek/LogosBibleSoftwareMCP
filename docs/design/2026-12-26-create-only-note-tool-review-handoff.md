@@ -34,8 +34,8 @@ Test them.
   reviewed independently.
 - After the last live run, only input validation changed. No live note has been
   made since.
-- One request is unresolved on the owner's Mac, so new notes are blocked there.
-  Writing is off.
+- The owner has reviewed both partial notes' requests, so none is unresolved on
+  their Mac. Writing is off.
 
 ## Where to look hardest
 
