@@ -78,13 +78,30 @@ pointer and the clipboard the whole time. The owner was using the Mac.
 | The installed 1.4.0 package, with a study of two notes approved in the real window | Passed. Both texts saved exactly |
 | Any other note or notebook | None changed. Every change is compared with all of them |
 | Tools of both servers | The same names, descriptions, parameters and instructions as 1.3.0 |
-| Automated tests | 738 passed |
+| Automated tests | 738 passed from a clean rebuild of the published tag |
+
+### Installed ChatGPT Business acceptance
+
+On 2026-12-26 the running Notes endpoint reported MCP version 1.4.0.
+The owner approved one request from the Business connection. It created
+one disposable note in `LMCP TEST 1.4.0` with a Romans 8:28 Reference
+anchor. A fresh Business read returned the exact text, notebook and
+anchor. The notebook went from two notes to three, retaining both
+existing note IDs. The writer's before-and-after checks verified that
+no unrelated record changed. The request finished and the journal had
+no active or unresolved entries.
+
+The write ran from 22:33:03 to 22:33:20 UTC. A separate 10 Hz macOS
+observer recorded the same front application throughout, with Logos
+never foregrounded and pointer movements during the write. The
+observer recorded neither screen contents nor keystrokes. The release
+artifact checks matched the rebuilt npm files and desktop extension
+contents to the published tag. Cross-device sync was not tested.
 
 ### Not tested
 
 - The foreground mode in Logos after these changes. Its code was kept, and shares
   parts that did change. Testing it would have taken over the owner's screen.
-- A request from ChatGPT with this version.
 - Logos on another desktop or behind a full-screen app, and a locked Mac.
 - Another version of Logos or macOS.
 
