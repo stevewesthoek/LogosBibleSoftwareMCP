@@ -13,7 +13,8 @@ or delete notes. How it works and why:
 1. The owner accepts the final review.
 2. The owner confirms that their Logos exemption covers automating the app and
    sending note text and results to an AI service.
-3. The [acceptance note](#acceptance-note) passes. It needs separate approval.
+
+The [acceptance note](#acceptance-note) passed on 2026-12-26.
 
 ## Which clients can use it
 
@@ -129,9 +130,10 @@ it looked at rather than deleting it: it may hold an unresolved request.
 
 ## Acceptance note
 
-One note, in the test notebook, that covers what no live note has shown yet: the
-curly quotes, `?`, accented letters and a length near the limit. Then the same
-request again, which must be refused as a duplicate without a dialog.
+**Passed on 2026-12-26.** One note in the test notebook, with curly quotes, `?`,
+accented letters and a length near the limit. Then the same request again, which
+was refused as a duplicate without a dialog. For a new Logos version, repeat it
+with a new number, such as `LMCP-ACC-02`.
 
 > LMCP-ACC-01 Acceptance note, safe to delete. “Why does this matter?” asked José. It’s a fair question, and the disciples’ answer was simple: love one another. ‘Follow me,’ he said, and they followed. The word agápē names a self-giving love, not a passing mood. Does it cost something? Yes! It asks for time, patience and a well-kept promise. A naïve reader may miss that, but a careful one will not. This last sentence only makes the note long enough to test the limit.
 

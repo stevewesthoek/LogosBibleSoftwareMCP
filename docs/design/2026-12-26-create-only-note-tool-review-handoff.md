@@ -32,13 +32,14 @@ Test them.
 
 ## Current state
 
-- Five live runs reached the press: three complete notes, two partial ones. Both
+- Six live runs reached the press: four complete notes, two partial ones. Both
   partial notes were caught and nothing was retried. See
   [Qualification and readiness](2026-12-26-create-only-note-tool-design.md#qualification-and-readiness).
 - A first review found ten problems, and yours four more. All are fixed.
-- No live note has been made since the fixes for F01 to F04. They change checks
-  before the press, the accepted text and the dialog's layout. In the Swift
-  helper only the list of allowed characters changed.
+- One live note of 469 characters passed after the fixes for F01 to F04, and its
+  duplicate was refused. The fixes change checks before the press, the accepted
+  text and the dialog's layout. In the Swift helper only the list of allowed
+  characters changed.
 - The owner has reviewed both partial notes' requests, so none is unresolved on
   their Mac. Writing is off.
 
@@ -62,9 +63,7 @@ Test them.
   are tested offline.
 - One character could go astray if another note is opened within milliseconds.
 - Software running as the same user is outside the security boundary.
-- Not seen live: curly quotes, `?` and accents, 500-character notes completing,
-  the duplicate check, and a
-  cancelled dialog disappearing.
+- Not seen live: a cancelled dialog disappearing.
 - The owner has not yet confirmed that the Logos exemption covers interface
   automation. A review cannot settle that.
 

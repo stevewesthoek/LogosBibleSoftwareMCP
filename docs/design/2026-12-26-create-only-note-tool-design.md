@@ -2,8 +2,9 @@
 
 Status, 2026-12-26: **ready for final acceptance; not activated.** Built, tested
 live with plain text, and reviewed independently. All four findings of that
-review were confirmed and [fixed](#second-independent-review). No live note has
-been made since. Turning it on: [guide](../logos-note-writer-guide.md).
+review were confirmed and [fixed](#second-independent-review), and one live
+[acceptance note](#acceptance-note) passed with the fixes. Turning it on:
+[guide](../logos-note-writer-guide.md).
 
 Evidence: [Gate B and B2 results](../write-create-only-plan.md#gate-b-result).
 
@@ -19,7 +20,7 @@ The existing MCP server and its remote profile are not changed.
 
 ## Qualification and readiness
 
-**Functional feasibility: shown, for plain text.** The tool has created three
+**Functional feasibility: shown, for the accepted text.** The tool has created four
 complete, correctly placed notes from single approvals.
 
 **Production readiness: no.** The reasons are listed under
@@ -34,9 +35,27 @@ complete, correctly placed notes from single approvals.
 | John 3:16, 51 characters | After the first typing fix | Complete |
 | John 3:16, 100 characters | After the review fixes | Complete |
 | John 3:16, 500 characters with symbols | Same as above | **Partial**, 66 characters; Logos rewrote a quotation mark |
+| John 3:16, 469 characters with curly quotes, `?` and accents | After the second review's fixes | Complete |
 
 Each run pressed New note once, retried nothing and changed no other note. This
 is too few runs to state a reliability rate.
+
+### Acceptance note
+
+Run at commit `88bfb59` with the owner's approval. **Passed.**
+
+- The first dialog expired unanswered. The request was refused and nothing
+  changed. The owner then asked for the dialog again and approved it.
+- One press made one note. Its 469 characters, notebook and John 3:16 anchor are
+  exact in the database, no other note or notebook changed, and it synced. The
+  read-only MCP returns the same text.
+- It took 43 seconds, including the wait for the owner's click.
+- The same request again was refused as a duplicate in 0.1 seconds, without a
+  dialog.
+
+It shows that Logos keeps the curly quotes, the curly apostrophe, `?`, and é, ï,
+ā and ē as typed. Other accented letters are expected to behave the same but
+have not been seen.
 
 ### Final live tests
 
@@ -51,9 +70,9 @@ its review in the dialog.
   accepts is described [below](#text-that-is-accepted).
 - *Also seen.* The approval dialog for 500 characters measured 670 by 526
   points and fitted on the screen.
-- *Not reached.* The live duplicate check. It is covered offline only.
-- *Not established.* Whether the change comes from Logos or macOS, and whether a
-  500-character note completes. The longest complete note has 100 characters.
+- *Not reached.* The live duplicate check. The [acceptance note](#acceptance-note)
+  covered it later.
+- *Not established.* Whether the change comes from Logos or macOS.
 
 **Test B, controlled interruption: not run.** Live testing had to stop at the
 first unexpected result. It would have disconnected the client while the dialog
@@ -100,17 +119,17 @@ now contain. It now stands between two lines that the text cannot contain.
 ### Text that is accepted
 
 The rule now allows `?`, curly quotes and apostrophes, and accented Latin
-letters. Straight quotes are refused with a hint, not converted. **No live note
-has shown the new characters yet.** They are accepted because Logos's own notes
-store them, and nothing is known to rewrite them. If that is wrong, typing stops
-at the first difference, or the exact comparison after saving fails, and the
-result is `needs_review`.
+letters. Straight quotes are refused with a hint, not converted. The
+[acceptance note](#acceptance-note) showed that Logos keeps the new characters.
+If it ever changes one, typing stops at the first difference, or the exact
+comparison after saving fails, and the result is `needs_review`.
 
 Bible references stay refused. Among the common books checked in the owner's
 stored notes, every book name followed by a chapter alone is a link, and so are
-nearly all with a verse. Allowing them would mean accepting a link the owner did not approve, and learning how the editor shows
-one while typing. That needs live work beyond this release. A reference the
-tool does not recognize would end in `needs_review`.
+nearly all with a verse. Allowing them would mean accepting
+a link the owner did not approve, and learning how the editor shows one while
+typing. That needs live work beyond this release. A reference the tool does not
+recognize would end in `needs_review`.
 
 ### Known failure modes
 
@@ -152,9 +171,7 @@ settings, journal or helper, or click the dialog.
 1. The owner's final acceptance of the reviewed code.
 2. The owner's confirmation that the Logos exemption covers automating the
    interface, sending results to an AI service, and its conditions or expiry.
-3. One separately approved live [acceptance note](../logos-note-writer-guide.md#acceptance-note)
-   with the new characters and a length near the limit.
-4. The owner's decision to turn it on, as the [guide](../logos-note-writer-guide.md)
+3. The owner's decision to turn it on, as the [guide](../logos-note-writer-guide.md)
    describes.
 
 Each new Logos version needs its own check before it is allowed.
