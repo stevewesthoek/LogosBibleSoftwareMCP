@@ -1,12 +1,13 @@
 # Logos Knowledge Provider + Socratic Bible Study Agent
 
-A consumer-agnostic, read-only [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) provider for live [Logos Bible Software](https://www.logos.com/) study data. Brain, ChatGPT, Codex, Claude, and other MCP clients can use the same provider contract over stdio or local Streamable HTTP. The repository also includes a Socratic Bible study agent for Claude Code.
+A consumer-agnostic [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) provider for live [Logos Bible Software](https://www.logos.com/) study data. Brain, ChatGPT, Codex, Claude, and other MCP clients can use the same provider contract over stdio or local Streamable HTTP. The repository also includes a Socratic Bible study agent for Claude Code.
 
 ## What This Does
 
 - **Provider tools**: `get_study_context`, `search_personal_studies`, and path-free `health`; the two provider tools return normalized results with provenance, completeness, and warnings
 - **Read-only Logos data access**: personal study data and the library catalog are queried live; the provider does not mirror Logos data into Mind or write to Logos databases or user content. Preserved upstream UI tools can still open or navigate visible Logos windows
 - **Two transports**: stdio for local MCP clients and Streamable HTTP bound to loopback for local integrations and approved tunnels
+- **Reading and changing notes (new in 1.3.0, macOS)**: a separate server, `logos-notes-mcp`, creates whole Bible studies and creates, replaces, renames, moves or trashes notebooks and notes. You approve every change in a window on your Mac. It is off until you turn it on, and Logos's terms require their permission for automated use. See [Reading and changing your Logos notes](docs/notes-guide.md)
 - **A Socratic Bible Study agent** that guides you through Scripture using questions (not lectures), welcoming any denominational background, with four questioning layers: Observation, Interpretation, Correlation, and Application
 - **A QA Tool Tester agent** that systematically exercises all tools and produces a pass/fail/skip report
 
@@ -196,6 +197,10 @@ Tools for accessing your notes, highlights, favorites, reading plans and history
 
 | Tool | What it does |
 |------|-------------|
+| `list_notebooks` | Lists your notebooks with their IDs and how much they hold |
+| `get_notebook` | Shows one notebook and its notes |
+| `search_notes` | Finds notes by words, notebook or passage, with their IDs |
+| `get_note` | Reads one note in full |
 | `get_user_notes` | Reads your study notes from Logos |
 | `get_user_highlights` | Reads your highlights: style, resource, the passage covered, and date |
 | `get_clippings` | Reads your saved clippings (excerpt text you clipped from resources) |
@@ -270,7 +275,7 @@ LogosBibleSoftwareMCP/
 ├── .claude/
 │   └── agents/
 │       ├── socratic-bible-study.md    # Socratic agent definition
-│       └── tool-tester.md            # QA agent for testing all 33 tools
+│       └── tool-tester.md            # QA agent for testing the tools
 ├── .mcp.json                          # MCP server config (you create this)
 ├── .env                               # API key (you create this)
 ├── logos-mcp-server/
@@ -284,6 +289,7 @@ LogosBibleSoftwareMCP/
 │   │   ├── domain/                     # Canonical references and normalized study-item contracts
 │   │   ├── tools/                      # Consumer-agnostic provider MCP tools
 │   │   ├── transports/                 # stdio and Streamable HTTP startup
+│   │   ├── writer/                     # The separate notes server that makes approved changes
 │   │   └── services/
 │   │       ├── reference-parser.ts    # Bible reference normalization
 │   │       ├── biblia-api.ts          # Biblia.com REST API client

@@ -1,5 +1,7 @@
 # Logos MCP create-only upgrade plan
 
+> **Historical.** This describes the prototype before version 1.3.0. For the current tool, see [Reading and changing your Logos notes](notes-guide.md).
+
 ## Decision
 
 **Gate B: PASS on 2026-12-26.** One note was created through the explicit

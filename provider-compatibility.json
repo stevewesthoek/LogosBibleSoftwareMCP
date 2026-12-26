@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "provider": "logos-knowledge-provider",
-  "providerVersion": "1.1.0",
+  "providerVersion": "1.3.0",
   "upstream": {
     "repository": "https://github.com/robrawks/LogosBibleSoftwareMCP.git",
     "baselineRevision": "6d4a4144df10b18516d78da34c10605ce265a72f",
@@ -15,7 +15,10 @@
   "runtime": {
     "node": ">=24 <25",
     "validatedNode": "24.16.0",
-    "operatingSystems": ["macOS", "Windows"]
+    "operatingSystems": [
+      "macOS",
+      "Windows"
+    ]
   },
   "transports": {
     "stdio": true,
@@ -27,22 +30,30 @@
     }
   },
   "readOnly": true,
-  "readOnlyScope": "No writes to Logos databases or user-created content; preserved upstream UI tools may change the visible Logos window state.",
+  "readOnlyScope": "The study server (logos-mcp) writes nothing to Logos databases or user-created content; preserved upstream UI tools may change the visible Logos window state. The separate notes server (logos-notes-mcp) can change notes.",
   "tools": {
     "upstreamToolsPreserved": 24,
-    "providerTools": ["get_study_context", "search_personal_studies", "health"]
+    "providerTools": [
+      "get_study_context",
+      "search_personal_studies",
+      "health"
+    ]
   },
   "contract": {
-    "completenessValues": ["complete", "partial", "unknown"],
+    "completenessValues": [
+      "complete",
+      "partial",
+      "unknown"
+    ],
     "provenanceRequired": true,
     "logosBibleReferenceNormalizationIsTested": true,
     "fullCopyrightedResourceBulkExtractionAssumed": false
   },
   "validation": {
-    "validatedOn": "2026-09-27",
+    "validatedOn": "2026-12-26",
     "build": "passed",
     "automatedTestsPassed": 185,
-    "mcpToolCount": 27,
+    "mcpToolCount": 40,
     "productionDependencyAudit": "zero vulnerabilities",
     "localLogosSmoke": {
       "operatingSystem": "macOS",
@@ -52,6 +63,24 @@
       "clippings": true,
       "stdioAndStreamableHttp": true,
       "logosDatabaseFilesUnchanged": true
+    }
+  },
+  "notesServer": {
+    "command": "logos-notes-mcp",
+    "operatingSystems": [
+      "macOS"
+    ],
+    "readOnly": false,
+    "enabledByDefault": false,
+    "ownerApprovalPerRequest": true,
+    "writesToLogosDatabases": false,
+    "validatedLogosVersions": [
+      "56.0.0.0242"
+    ],
+    "remoteEndpoint": {
+      "bind": "127.0.0.1:3124",
+      "path": "/mcp",
+      "requiresSecret": true
     }
   }
 }

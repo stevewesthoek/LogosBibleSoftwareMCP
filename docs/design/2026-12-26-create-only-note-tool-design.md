@@ -1,12 +1,14 @@
 # Local create-only note tool: design
 
+> **Historical.** This describes the prototype before version 1.3.0. For the current tool, see [Reading and changing your Logos notes](../notes-guide.md).
+
 Status, 2026-12-26: **accepted by the owner and turned on for supervised use**, in
 one worktree and one test notebook. Built, tested live and reviewed
 independently. All four findings of that review were confirmed and
 [fixed](#second-independent-review), and one live
 [acceptance note](#acceptance-note) passed with the fixes. The fixes themselves
 have not been reviewed independently. Using it:
-[guide](../logos-note-writer-guide.md).
+guide.
 
 Evidence: [Gate B and B2 results](../write-create-only-plan.md#gate-b-result).
 

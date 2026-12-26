@@ -1,5 +1,7 @@
 # Logos Notes write feasibility preflight
 
+> **Historical.** This describes the prototype before version 1.3.0. For the current tool, see [Reading and changing your Logos notes](notes-guide.md).
+
 ## Decision
 
 Proceed to design a supervised create-only experiment. The live inspection

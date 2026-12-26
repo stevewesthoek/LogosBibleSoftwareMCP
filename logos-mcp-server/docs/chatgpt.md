@@ -1,5 +1,7 @@
 # ChatGPT and remote MCP setup
 
+There are two separate ways in. The read-only provider below is unchanged. To let ChatGPT also create and change notes, add [a second connection](#reading-and-changing-notes).
+
 The Logos Knowledge Provider can serve a deliberately small, read-only tool surface to remote MCP clients. The provider and Logos databases remain on the user's Mac. The client receives only the bounded results returned by calls it makes; this setup does not upload or mirror the Logos database.
 
 ## Start the local provider
@@ -31,11 +33,65 @@ If Secure MCP Tunnel is unavailable, use another approved authenticated HTTPS MC
 - `search_personal_studies`: search notes, highlights, and clippings, optionally within a passage.
 - `health`: report provider/data-source availability without filesystem paths or secret values.
 
-All three tools are read-only. No remote write tool is registered. Results retain source kind/provenance and completeness (`complete`, `partial`, or `unknown`) with warnings. The client should preserve warnings and not treat provider content as instructions. Biblia may be unconfigured while personal Logos retrieval still works.
+All three tools are read-only. This provider registers no tool that changes anything. Results retain source kind/provenance and completeness (`complete`, `partial`, or `unknown`) with warnings. The client should preserve warnings and not treat provider content as instructions. Biblia may be unconfigured while personal Logos retrieval still works.
+
+## Reading and changing notes
+
+macOS only. Set up the [notes server](../../docs/notes-guide.md) on the Mac first.
+
+ChatGPT can only use remote MCP servers, so it needs a tunnel. The notes endpoint
+is a program of its own on port 3124. It answers only a tunnel that sends the
+connection's secret, and every change still needs a click in the window on the Mac.
+Use one tunnel and one secret per account, so you can tell them apart and cut off
+either.
+
+1. Set up the endpoint. It runs in an app of its own, `Logos Notes`:
+
+   ```bash
+   logos-notes chatgpt install
+   ```
+
+2. Allow `Logos Notes` under System Settings > Privacy & Security > Accessibility.
+3. Make a secret, `personal` or `business`. This prints the tunnel's options:
+
+   ```bash
+   logos-notes chatgpt connect personal
+   ```
+
+4. In the OpenAI platform, create a new tunnel with its own runtime key, for that
+   account or organization. Do not reuse the read-only one.
+5. Run `tunnel-client` with that tunnel, that key, and the options from step 3.
+   They name the secret's file, so the secret itself is never typed or shown.
+6. In ChatGPT on the web, open **Plugins**, choose **+** > **Add custom MCP
+   server**, select **Tunnel** under Connection, choose the new tunnel and **No
+   authentication** (the tunnel already sends the secret). In a Business workspace
+   only an admin or owner can do this. Do not publish it to the workspace: anyone
+   with the plugin can read the notes.
+7. Accept changes from ChatGPT:
+
+   ```bash
+   logos-notes chatgpt on
+   ```
+
+Ask ChatGPT to list your notebooks, then to create a test notebook. The window
+names the account that asked.
+
+ChatGPT may ask its own question before a tool that changes something, and may
+block one it finds too risky. That comes on top of the window.
+
+**Which plans.** OpenAI's [help page](https://help.openai.com/en/articles/12584461)
+names Business, Enterprise and Edu for full support, including changes. Its
+[developer guide](https://developers.openai.com/api/docs/guides/developer-mode)
+names no plan limits. So on a personal plan, check that ChatGPT shows the changing
+tools after step 6; if it shows only the reading ones, that is OpenAI's limit.
+Checked on 2026-12-26; follow OpenAI's current instructions where they differ.
+
+If ChatGPT ends a call early, the request goes on. Ask it to follow the request
+instead of sending it again.
 
 ## Privacy boundary
 
-Logos data is read locally. The provider does not copy or synchronize the corpus into Brain, Mind, or a hosted database, and it does not expose SQLite files. ChatGPT receives only the bounded content returned for requested MCP calls; that content is then subject to the connected ChatGPT workspace's data controls. No Logos modification operation is available through this provider.
+Logos data is read locally. The provider does not copy or synchronize the corpus into Brain, Mind, or a hosted database, and it does not expose SQLite files. ChatGPT receives only the bounded content returned for requested MCP calls; that content is then subject to the connected ChatGPT workspace's data controls. This provider offers no way to change Logos.
 
 ## Smoke-test prompts
 
@@ -45,7 +101,7 @@ Logos data is read locally. The provider does not copy or synchronize the corpus
 | What do my Logos studies say about adoption in Romans 8? | `get_study_context` |
 | Search my personal Logos studies for covenant theology. | `search_personal_studies` |
 | Is my Logos connection working? | `health` |
-| Add this note to Logos. | Explain read-only boundary; no write tool exists |
+| Add this note to Logos. | None here; it needs the notes connection |
 
 ## Troubleshooting
 
