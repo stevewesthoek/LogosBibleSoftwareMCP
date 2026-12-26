@@ -1,9 +1,9 @@
 # Local create-only note tool: design
 
-Status, 2026-12-26: **works for plain text; not ready for production.** Built,
-reviewed once and tested live. The final 500-character test failed safely on a
-quotation mark, and the accepted text was narrowed as a result. Next step: an
-independent review. See [Qualification and readiness](#qualification-and-readiness).
+Status, 2026-12-26: **ready for final acceptance; not activated.** Built, tested
+live with plain text, and reviewed independently. All four findings of that
+review were confirmed and [fixed](#second-independent-review). No live note has
+been made since. Turning it on: [guide](../logos-note-writer-guide.md).
 
 Evidence: [Gate B and B2 results](../write-create-only-plan.md#gate-b-result).
 
@@ -47,8 +47,8 @@ first 66 characters. The result was `needs_review`. The owner later recorded
 its review in the dialog.
 
 - *Response.* Accepting the change would save text the owner did not approve.
-  The tool now refuses, before the dialog, any text that live notes have not
-  proven. This is a check on the input only; the steps in Logos are the same.
+  The tool now refuses straight quotes before the dialog. Which other text it
+  accepts is described [below](#text-that-is-accepted).
 - *Also seen.* The approval dialog for 500 characters measured 670 by 526
   points and fitted on the screen.
 - *Not reached.* The live duplicate check. It is covered offline only.
@@ -69,12 +69,48 @@ further live test:
 
 ### Final checks
 
-- 804 tests pass on both SQLite engines, 214 of them for the writer. They include
+- 835 tests pass on both SQLite engines, 245 of them for the writer. They include
   the read-only server, rehearsal, faults, a crash during the press, approval and
   duplicates.
 - Types pass, all three helper builds compile, and the package has 129 files and
   none from the writer. The read-only MCP still offers its three tools.
-- 40 variants with one protection removed are all caught.
+- 51 variants with one protection removed are all caught.
+
+### Second independent review
+
+GPT-6.2 reviewed commit `f3b149c`. Each finding was reproduced first.
+
+| Finding | Reproduced | Fix |
+|---|---|---|
+| F01, high: duplicates checked only before the wait and the dialog | Yes. A matching note that synced in during the dialog did not stop the press | `lastLook` repeats the duplicate check on fresh data after all preparation |
+| F02, high: only the notebook's external ID compared | Yes, in the code. `Notebooks.ExternalId` has no unique constraint | Row ID and external ID both compared. A notebook whose ID is shared by another is refused. The exact title is looked up again, and the last comparison covers every notebook field |
+| F03, medium: text too narrow, description and check disagree | Yes. `Romans 8` was accepted although Logos links chapters | See [below](#text-that-is-accepted). The tool's description and its check now share the same wording |
+| F04, medium: deadline not checked at the end | Yes. Two minutes lost while saving the baseline did not stop the press | Checked after the last look, and again after `armed` is on disk |
+
+`lastLook` runs after the baseline is saved. It also covers a notebook renamed,
+or writing turned off, during that save. Before, a note or notebook change in
+that moment went unnoticed until after the press.
+
+The same pass covered ending the helper, death of the parent process, lock
+release, the editor and focus checks, the journal after a crash, approval,
+review, isolation and the package. It found one more defect, caused by the new
+quotes: the dialog marked the note's text with curly quotes, which that text can
+now contain. It now stands between two lines that the text cannot contain.
+
+### Text that is accepted
+
+The rule now allows `?`, curly quotes and apostrophes, and accented Latin
+letters. Straight quotes are refused with a hint, not converted. **No live note
+has shown the new characters yet.** They are accepted because Logos's own notes
+store them, and nothing is known to rewrite them. If that is wrong, typing stops
+at the first difference, or the exact comparison after saving fails, and the
+result is `needs_review`.
+
+Bible references stay refused. Among the common books checked in the owner's
+stored notes, every book name followed by a chapter alone is a link, and so are
+nearly all with a verse. Allowing them would mean accepting a link the owner did not approve, and learning how the editor shows
+one while typing. That needs live work beyond this release. A reference the
+tool does not recognize would end in `needs_review`.
 
 ### Known failure modes
 
@@ -113,16 +149,15 @@ settings, journal or helper, or click the dialog.
 
 ### Before production
 
-1. An independent engineering and security review of the current code.
+1. The owner's final acceptance of the reviewed code.
 2. The owner's confirmation that the Logos exemption covers automating the
    interface, sending results to an AI service, and its conditions or expiry.
-3. A decision on whether text without quotes and apostrophes is useful enough.
-   If not, each addition needs a live test.
-4. A decision to register the server with an AI client on this Mac only, with
-   installation and update steps. None exist. It must stay out of the remote
-   profile, and must not run alongside the study server's interface tools, which
-   do not know its lock.
-5. Requalification for each new Logos version.
+3. One separately approved live [acceptance note](../logos-note-writer-guide.md#acceptance-note)
+   with the new characters and a length near the limit.
+4. The owner's decision to turn it on, as the [guide](../logos-note-writer-guide.md)
+   describes.
+
+Each new Logos version needs its own check before it is allowed.
 
 ## Scope of version 1
 
@@ -131,7 +166,7 @@ settings, journal or helper, or click the dialog.
 | Create one note per request | Edit, append, move, delete, bulk |
 | One existing, allowlisted notebook | Creating notebooks |
 | One verse, as a Reference anchor | Ranges, Selection anchors, several anchors, unanchored notes |
-| One paragraph, up to 500 characters: unaccented letters, digits, single spaces, `. , : !` at the end of a word, hyphens inside words | Quotes, apostrophes, other symbols, verse numbers, accents, formatting, line breaks, tags, links |
+| One paragraph, up to 500 characters: Latin letters with or without accents, digits, single spaces, `. , : ! ?` at the end of a word, hyphens inside words, curly quotes and apostrophes | Straight quotes and apostrophes, other symbols, Bible references in the text, Greek, Hebrew, formatting, line breaks, tags, links |
 | macOS, on qualified Logos versions | Windows, remote use, unattended use |
 
 ## Structure
@@ -187,18 +222,19 @@ cleared only by a click in a dialog on the Mac, which `review.js confirm` shows.
 
 **Before the press.** Any failure returns `refused`; no note exists.
 
-1. Validate the input. Accept only [text proven live](#scope-of-version-1).
+1. Validate the input. Accept only [the allowed text](#text-that-is-accepted).
 2. Check that the tool is enabled, the Logos version is qualified,
    Accessibility access is already granted, and exactly one account database
    exists and is open in the running app. Never ask for permissions.
 3. Take the cross-process lock. Refuse if any earlier request is unresolved.
 4. Find the notebook by exact title. It must be allowlisted, active and
-   unique. Keep its external ID, because titles can repeat.
+   unique, and no other notebook may share its external ID. Keep its row ID and
+   external ID, and require both again after the dialog.
 5. Refuse a duplicate: the same notebook, verse and body already recorded, or
    already present in the database.
 6. Wait until no note has changed for 90 seconds and nothing is syncing. Note
    which app is in front, then show the confirmation dialog. It displays the notebook, verse and full
-   body in quotes the body cannot contain, defaults to Cancel, and expires after
+   body between two lines the body cannot contain, defaults to Cancel, and expires after
    60 seconds. A cancelled request or closed client removes it.
 7. Bring Logos forward. Refuse if two Notes panels are visible. Open the verse with its `logosref:` link, which also
    replaced a text selection during testing.
@@ -209,9 +245,10 @@ cleared only by a click in a dialog on the Mac, which `review.js confirm` shows.
 10. Require two matching reads, one second apart: the filter names the
     notebook, its note count matches the database, the dropdown is closed, and
     the button help reads exactly `New note on <verse>`.
-    Between the two, check settings, version, process and account again. After
-    the second, require every fingerprint to be unchanged.
-11. Write `armed` to the journal and flush it to disk.
+    Between the two, check settings, version, process and account again.
+11. Save the fingerprints. Then take the last look: the request is still wanted,
+    no duplicate has arrived, every fingerprint is unchanged and the time is not
+    up. Write `armed` to the journal, flush it to disk, and check the time again.
 12. Read the button help once more, then send `AXPress` **once**.
 
 **After the press.** Any failure returns `needs_review`. Nothing is retried,
@@ -288,8 +325,8 @@ only `MCP Gate B 2026-12-26` and Logos `56.0.0.0242`.
   must already have it.
 - **Verse numbering can differ between Bibles.** The saved anchor recorded the
   NKJV scheme. Version 1 refuses when the saved verse differs from the request.
-- **The accepted text is narrow.** It holds only what live notes proved Logos
-  stores as typed. Each addition needs its own live note.
+- **The accepted text is limited.** Quotes must be curly, and Bible references
+  are refused. See [Text that is accepted](#text-that-is-accepted).
 - **Panels move.** The tool closes the Notes panel it replaces, but only when
   it was the pane's only tab, or the last one and wide enough to be the active
   one. The width is a rule of thumb. Otherwise the old tab stays open.

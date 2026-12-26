@@ -2,8 +2,13 @@
 
 **For:** GPT-6.2 at Extra High reasoning effort. Review only; do not fix.
 
-**Goal.** Decide whether this tool is safe enough for supervised use on the
-owner's Mac, and what must change first.
+**Goal.** Final acceptance. Confirm that findings F01 to F04 from the review of
+commit `f3b149c` are fixed without new defects, and decide whether the tool is
+safe enough for supervised use on the owner's Mac.
+
+**Start with** `git diff f3b149c -- logos-mcp-server`, the
+[dispositions](2026-12-26-create-only-note-tool-design.md#second-independent-review)
+and the [activation guide](../logos-note-writer-guide.md).
 
 **Scope.** `logos-mcp-server/src/writer/`, `logos-mcp-server/tests/writer/`, the
 `files` entry in `logos-mcp-server/package.json`, and the
@@ -30,10 +35,10 @@ Test them.
 - Five live runs reached the press: three complete notes, two partial ones. Both
   partial notes were caught and nothing was retried. See
   [Qualification and readiness](2026-12-26-create-only-note-tool-design.md#qualification-and-readiness).
-- One earlier review found ten problems. All are fixed; the fixes were not
-  reviewed independently.
-- After the last live run, only input validation changed. No live note has been
-  made since.
+- A first review found ten problems, and yours four more. All are fixed.
+- No live note has been made since the fixes for F01 to F04. They change checks
+  before the press, the accepted text and the dialog's layout. In the Swift
+  helper only the list of allowed characters changed.
 - The owner has reviewed both partial notes' requests, so none is unresolved on
   their Mac. Writing is off.
 
@@ -44,7 +49,8 @@ Test them.
 | `ui-helper.ts`, `Typist` and `typeBody` | Can a key still reach another note or field? Are pausing and going on safe? Is an unreadable value ever taken as fine? |
 | `ui-helper.ts`, `boundary` and `freshPanel` | What can change between the last look and the press? Can the wrong tab be closed? |
 | `create-note.ts` | Is any path able to report `refused` after a press? Are the checks after approval complete and in the right order? |
-| `create-note.ts`, `PROVEN_TEXT` | Can allowed text still be rewritten by Logos or macOS? |
+| `create-note.ts`, `lastLook` | Does it cover everything that can change after the dialog? Is anything slow left between it and the press? |
+| `create-note.ts`, `ALLOWED_TEXT`, `findBibleReference` | Can allowed text still be rewritten or linked by Logos or macOS? |
 | `journal.ts` | Crash windows, a damaged file, the lock and its child process |
 | `approval.ts`, `review.ts` | Can a dialog mislead, or be answered by a program? |
 | `swift-build.ts` | Is trusting a cached helper in the user's cache folder acceptable? |
@@ -56,7 +62,8 @@ Test them.
   are tested offline.
 - One character could go astray if another note is opened within milliseconds.
 - Software running as the same user is outside the security boundary.
-- Not seen live: 500-character notes completing, the duplicate check, and a
+- Not seen live: curly quotes, `?` and accents, 500-character notes completing,
+  the duplicate check, and a
   cancelled dialog disappearing.
 - The owner has not yet confirmed that the Logos exemption covers interface
   automation. A review cannot settle that.
@@ -80,8 +87,8 @@ npm run build
 npm pack --dry-run
 ```
 
-Expected: 804 tests pass on both engines, and the package lists no
-`dist/writer` file. The writer's 214 tests use fakes and temporary folders, and
+Expected: 835 tests pass on both engines, and the package lists no
+`dist/writer` file. The writer's 245 tests use fakes and temporary folders, and
 compile the Swift programs on macOS.
 
 ## Wanted back

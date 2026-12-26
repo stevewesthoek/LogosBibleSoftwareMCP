@@ -787,8 +787,8 @@ has passed phase 1 (built and tested offline) and phase 2 (live rehearsal with
 no press). **Phase 3 (repeated creation) failed at note 02 of 10**, leaving one
 partial note. After fixes and a review, two single notes passed. A final
 500-character test **failed safely**: Logos changed a quotation mark, so the tool
-now accepts only plain text proven live. It is feasible for that scope and not
-ready for production. See
+now refuses straight quotes. A second review found four problems, all fixed. It
+is ready for final acceptance and not activated. See
 [Qualification and readiness](design/2026-12-26-create-only-note-tool-design.md#qualification-and-readiness). It follows the constraints under [Direction if Gate B
 succeeds](#direction-if-gate-b-succeeds), using the main button's `AXPress`:
 

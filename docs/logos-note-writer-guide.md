@@ -1,0 +1,154 @@
+# Using the Logos note writer
+
+A local tool that lets Claude Code create one Logos note at a time, on one Bible
+verse, after you approve each note in a dialog on your Mac. It cannot edit, move
+or delete notes. How it works and why:
+[design](design/2026-12-26-create-only-note-tool-design.md).
+
+**Status: not activated.** Do not follow the steps below until the
+[release conditions](#release-conditions) are met.
+
+## Release conditions
+
+1. The owner accepts the final review.
+2. The owner confirms that their Logos exemption covers automating the app and
+   sending note text and results to an AI service.
+3. The [acceptance note](#acceptance-note) passes. It needs separate approval.
+
+## Which clients can use it
+
+Only a client you register it with, on this Mac. The steps register it with
+Claude Code for this one folder. It is a separate server from the read-only Logos
+MCP, has no network access, and is not part of the npm package, the Claude
+desktop extension or the ChatGPT connection. Do not add it to a remote
+connector.
+
+## Turn it on
+
+You need macOS, Xcode's command line tools, and Accessibility access for the app
+that runs Claude Code. Run everything from `logos-mcp-server`.
+
+1. Build it:
+
+   ```bash
+   npm run build
+   ```
+
+2. Write the settings. `notebooks` holds the exact titles of existing notebooks
+   it may use; `logosVersions` the Logos versions it was checked with.
+
+   ```bash
+   (umask 077; mkdir -p "$HOME/Library/Application Support/logos-note-writer"; echo '{"enabled": true, "notebooks": ["MCP Gate B 2026-12-26"], "logosVersions": ["56.0.0.0242"]}' > "$HOME/Library/Application Support/logos-note-writer/settings.json")
+   ```
+
+3. Register it with Claude Code for this folder:
+
+   ```bash
+   claude mcp add --scope local logos-note-writer -- "$(command -v node)" "$PWD/dist/writer/main.js"
+   ```
+
+4. Start a new Claude Code session in this folder. It should offer
+   `create_reference_note` and `get_note_request`.
+
+To allow another notebook, add its exact title to `notebooks`. The change applies
+to the next request. Two active notebooks with the same title are refused.
+
+## Approve a note
+
+1. Ask Claude for a note, naming the notebook and the verse.
+2. The tool waits until Logos has been quiet for 90 seconds, for at most two
+   minutes. Then a dialog shows the notebook, the verse and the exact text.
+3. Click **Create note** within 60 seconds. Cancel, Return or no answer means no
+   note.
+4. Leave the mouse and keyboard alone while Logos is in front, usually about 20
+   seconds. Close extra Notes panels in Logos first; it works with only one.
+
+| Answer | Meaning |
+|---|---|
+| `created` | The note is saved and matches exactly. Syncing is not confirmed. |
+| `refused` | No note was made. The reason says what to change. |
+| `needs_review` | A note may exist, perhaps blank or incomplete. New notes are blocked. |
+
+## What a note can contain
+
+- One verse, such as `Romans 8:28` or `Rom 8:28`. No ranges or whole chapters.
+- One paragraph of up to 500 characters, starting with a letter or an opening
+  quote.
+- Letters, including accented Latin ones such as é and ā, digits, single spaces,
+  and hyphens inside words.
+- `. , : ! ?` at the end of a word, curly quotes “ ” ‘ and the curly apostrophe ’.
+
+Refused before the dialog, and never changed for you:
+
+- Straight quotes and apostrophes, which Logos rewrites. Claude is told to use
+  the curly ones, and you see them in the dialog.
+- Bible references inside the text, such as `John 3:16` or `Romans 8`, which
+  Logos turns into links. The note's own verse is its anchor.
+- Everything else, including dashes, brackets, semicolons, Greek and Hebrew.
+
+## Turn it off at once
+
+```bash
+rm "$HOME/Library/Application Support/logos-note-writer/settings.json"
+```
+
+This refuses every new request, and any request that has not yet pressed New
+note. To stop one that is already typing, click another app. That leaves an
+incomplete note and a request to review.
+
+## Settle an unclear result
+
+1. Do not repeat the request. See what changed; this alters nothing:
+
+   ```bash
+   node dist/writer/review.js
+   ```
+
+2. In Logos, keep, finish or delete the note yourself.
+3. Open the review dialog and click **Mark as reviewed**:
+
+   ```bash
+   node dist/writer/review.js confirm
+   ```
+
+If it reports a damaged journal, nothing can be created. Keep the file, and have
+it looked at rather than deleting it: it may hold an unresolved request.
+
+## Limits
+
+- Someone must be at the Mac for every note.
+- It works with one Logos account, one Logos window and the listed Logos
+  versions. Every Logos update needs a new check before its version is added.
+- Do not use it at the same time as the Logos MCP's tools that open or control
+  Logos, or an agent that can click on this screen.
+- A duplicate is the same text on the same verse in the same notebook. It stays
+  refused even if you delete the note.
+- An MCP client that gives up after less than about six minutes may cancel a
+  slow request. Before the press that means no note. Afterwards the note is still
+  finished; `get_note_request` shows the result.
+
+## Acceptance note
+
+One note, in the test notebook, that covers what no live note has shown yet: the
+curly quotes, `?`, accented letters and a length near the limit. Then the same
+request again, which must be refused as a duplicate without a dialog.
+
+> LMCP-ACC-01 Acceptance note, safe to delete. “Why does this matter?” asked José. It’s a fair question, and the disciples’ answer was simple: love one another. ‘Follow me,’ he said, and they followed. The word agápē names a self-giving love, not a passing mood. Does it cost something? Yes! It asks for time, patience and a well-kept promise. A naïve reader may miss that, but a careful one will not. This last sentence only makes the note long enough to test the limit.
+
+If it does not pass, leave the writer off and settle the result as above.
+
+## Roll back
+
+```bash
+claude mcp remove --scope local logos-note-writer
+```
+
+Then turn it off as above, and remove the programs:
+
+```bash
+rm -rf dist/writer "$HOME/Library/Caches/logos-note-writer"
+```
+
+Keep `journal.jsonl`; it prevents duplicates and records unresolved requests.
+Notes already created stay in Logos. The read-only Logos MCP is not affected at
+any point.
