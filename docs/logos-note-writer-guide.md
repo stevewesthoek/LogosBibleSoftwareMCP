@@ -46,8 +46,13 @@ that runs Claude Code. Run everything from `logos-mcp-server`.
 
    Do not use `--scope local`. In a Git worktree it covers the main checkout and
    every other worktree too.
-4. Start `claude` in this folder and approve `logos-note-writer` when it asks. A
-   new session then offers `create_reference_note` and `get_note_request`.
+4. Start a new Claude Code session in this folder, and approve
+   `logos-note-writer` if it asks. The session then offers
+   `create_reference_note` and `get_note_request`.
+
+   In bypass permissions mode it does not ask, for the server or for each call,
+   and `claude mcp get` may still say "Pending approval". The dialog on the Mac
+   is then the only approval, and it always appears.
 
 `npm run build` and removing `dist` affect the running tool, because it runs from
 `dist/writer`. After a change to the code, build again.
