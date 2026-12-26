@@ -1,11 +1,12 @@
 import type { ApprovalItem, ApprovalRequest } from "./approval.js";
 import { isDeletion } from "./operations.js";
 import { anchorLabel, type PlannedChange } from "./plan.js";
+import type { Mode } from "./types.js";
 
 const count = (n: number, one: string, many = `${n} ${one}s`) => (n === 1 ? `1 ${one}` : many);
 
 /** What the owner is asked, in full. Nothing that will be saved or removed is left out. */
-export function describePlan(plan: PlannedChange[], source: string): ApprovalRequest {
+export function describePlan(plan: PlannedChange[], source: string, mode: Mode = "background"): ApprovalRequest {
   const todo = plan.filter((c) => !c.alreadyDone);
   const deleting = todo.some((c) => isDeletion(c.change));
   const title = todo.length === 1
@@ -21,7 +22,9 @@ export function describePlan(plan: PlannedChange[], source: string): ApprovalReq
     note: [
       ...(continued ? [`This continues an earlier request, in the notebook “${continued.title}” that it made.`] : []),
       ...(done ? [`${count(done, "other change is", `${done} other changes are`)} already in Logos and will not be repeated.`] : []),
-      "Logos will come to the front. Do not use the mouse or keyboard until it finishes.",
+      mode === "foreground"
+        ? "Logos will come to the front. Do not use the mouse or keyboard until it finishes."
+        : "You can keep working in other apps. While Logos is in front, the changes wait.",
     ].join(" "),
   };
 }

@@ -17,7 +17,18 @@ export interface WriterSettings {
   logosVersions: string[];
   /** Whether requests from the remote endpoint are accepted. */
   remote: boolean;
+  /** Set only when the owner chose to let Logos take over the screen. Older versions do not know this field. */
+  foreground?: true;
 }
+
+/**
+ * How Logos is operated. In the background the owner keeps the pointer, the
+ * keyboard, the clipboard and the app in front. One never turns into the other
+ * by itself.
+ */
+export type Mode = "background" | "foreground";
+
+export const LOGOS_APP = "com.logos.desktop.logos";
 
 export interface AppStatus {
   running: boolean;
@@ -30,11 +41,11 @@ export interface AppStatus {
 }
 
 /**
- * What one step in Logos did. `not_done` is a promise that nothing changed.
- * Anything uncertain is `unknown`.
+ * What one step in Logos did. `not_done` is a promise that nothing changed, and
+ * so is `in_use`: the owner was using Logos. Anything uncertain is `unknown`.
  */
 export interface StepReply {
-  outcome: "done" | "not_done" | "unknown";
+  outcome: "done" | "not_done" | "in_use" | "unknown";
   detail: string;
 }
 
@@ -54,9 +65,10 @@ export interface NoteTarget {
  * `tidy` does one thing, at most once.
  */
 export interface NotesUi {
-  /** Compiles the helper if needed, so no later step waits for it. */
-  prepare(): Promise<void>;
+  /** Compiles the helper if needed, so no later step waits for it, and sets how the next steps work. */
+  prepare(mode: Mode): Promise<void>;
   status(): Promise<AppStatus>;
+  /** Brings Logos to the front. Only for the foreground. */
   activate(): Promise<void>;
   restoreFront(bundleId: string): Promise<void>;
   /** Closes the panel the last step opened. Only safe once Logos has saved the change. */

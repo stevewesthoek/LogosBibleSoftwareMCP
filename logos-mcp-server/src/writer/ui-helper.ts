@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
 import { buildSwift } from "./swift-build.js";
-import { Stop, type AppStatus, type NotesUi, type StepReply } from "./types.js";
+import { Stop, type AppStatus, type Mode, type NotesUi, type StepReply } from "./types.js";
 
 /**
  * Drives the Notes tool of Logos through its own menus and buttons. One run
@@ -21,7 +21,7 @@ import ApplicationServices
 let bundleId = "com.logos.desktop.logos"
 var changed = false
 var cleanUp: () -> Void = {}
-let deadline = Date().addingTimeInterval(50)
+var deadline = Date().addingTimeInterval(50)
 
 var letGo: () -> Void = {}
 func answer(_ value: [String: Any]) -> Never {
@@ -31,17 +31,20 @@ func answer(_ value: [String: Any]) -> Never {
   exit(0)
 }
 var problem: String?
+/** The owner is using Logos, so it is left alone. */
+var inUse = false
 func fail(_ detail: String) -> Never {
   // Cleaning up can fail as well. The first problem is the one to report.
   let first = problem == nil
   problem = problem ?? detail
   // After a possible change the screen stays as it is, for the owner to see.
   if first && !changed { cleanUp() }
-  answer(["outcome": changed ? "unknown" : "not_done", "detail": problem!])
+  answer(["outcome": changed ? "unknown" : inUse ? "in_use" : "not_done", "detail": problem!])
 }
 
 guard let input = try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: String],
       let command = input["command"] else { fail("the request could not be read") }
+deadline += Double(input["text"]?.utf16.count ?? 0) * 0.005
 func value(_ key: String) -> String {
   guard let v = input[key] else { fail("the request has no \(key)") }
   return v
@@ -136,6 +139,7 @@ func requireFront() {
   if mayAct() { return }
   // Once something may have changed, finishing is safer than stopping halfway. The database decides.
   if background && changed { return }
+  inUse = background
   fail(background ? "Logos is being used" : "another app came to the front")
 }
 requireFront()
@@ -192,15 +196,17 @@ func tellActive(_ active: Bool) {
   sent.postToPid(logos.processIdentifier)
   pause(0.2)
   if !active { return }
+  keyWindow = window.id
   // The first click only makes the window take keys, so it goes to the empty title bar.
   let title = CGPoint(x: window.frame.midX, y: window.frame.minY + 8)
   send(.leftMouseDown, title, to: window); pause(0.06)
   send(.leftMouseUp, title, to: window); pause(0.3)
 }
 /** Sends a key to Logos alone. In the background it must name the window. */
+var keyWindow: Int?
 func deliver(_ event: CGEvent) {
-  if background, let window = windowAt(CGPoint(x: frame(mainWindow()).midX, y: frame(mainWindow()).minY + 5)) {
-    for field in [CGEventField(rawValue: 51)!, .mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] { event.setIntegerValueField(field, value: Int64(window.id)) }
+  if background, let keyWindow {
+    for field in [CGEventField(rawValue: 51)!, .mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] { event.setIntegerValueField(field, value: Int64(keyWindow)) }
   }
   event.postToPid(logos.processIdentifier)
 }
@@ -778,6 +784,8 @@ default:
 const BINARY = "logos-notes-ui";
 const STATUS_TIMEOUT_MS = 20_000;
 const STEP_TIMEOUT_MS = 75_000;
+/** Text is typed in the background, so a long one needs longer. The helper allows itself the same. */
+const TYPING_MS_PER_CHARACTER = 5;
 
 /** How Logos writes a passage in its own fields. */
 export function shownReference(reference: string): string {
@@ -805,21 +813,25 @@ function run(binary: string, request: Record<string, string>, timeout: number): 
 /** Controls the Logos app on this Mac. */
 export function createUi(): NotesUi {
   const binary = () => buildSwift(BINARY, HELPER_SOURCE);
+  let mode: Mode = "background";
   let panel = "";
   const step = async (command: string, request: Record<string, string>): Promise<StepReply> => {
     const path = await binary();
     try {
-      const { outcome, detail, ...more } = await run(path, { ...request, command }, STEP_TIMEOUT_MS);
+      const { outcome, detail, ...more } = await run(path, { ...request, command, mode }, STEP_TIMEOUT_MS + (request.text?.length ?? 0) * TYPING_MS_PER_CHARACTER);
       // A step that worked in the panel an earlier one opened leaves that one to be closed.
       if (more.panel) panel = String(more.panel);
-      if (outcome === "done" || outcome === "not_done") return { outcome, detail: String(detail) };
+      if (outcome === "done" || outcome === "not_done" || outcome === "in_use") return { outcome, detail: String(detail) };
       return { outcome: "unknown", detail: String(detail) };
     } catch (error) {
       return { outcome: "unknown", detail: error instanceof Error ? error.message : String(error) };
     }
   };
   return {
-    prepare: async () => void (await binary()),
+    prepare: async (wanted) => {
+      mode = wanted;
+      await binary();
+    },
     status: async () => (await run(await binary(), { command: "status" }, STATUS_TIMEOUT_MS)) as unknown as AppStatus,
     activate: async () => {
       const { outcome, detail } = await step("activate", {});
@@ -827,7 +839,8 @@ export function createUi(): NotesUi {
     },
     restoreFront: async (bundleId) => void (await step("restore", { bundleId })),
     tidy: async () => {
-      if (panel) await step("close", { panel });
+      // While the owner is in Logos it stays open, and is tried again after the next change.
+      if (panel && (await step("close", { panel })).outcome === "in_use") return;
       panel = "";
     },
     createNotebook: ({ title, beside }) => step("createNotebook", { title, notebookId: beside.id, notebook: beside.title }),

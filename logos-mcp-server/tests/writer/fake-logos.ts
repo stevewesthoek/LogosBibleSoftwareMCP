@@ -35,6 +35,7 @@ export class FakeLogos implements NotesUi {
   whileAsking = () => {};
   onSleep = () => {};
   open = true;
+  mode = "";
   databases = [this.dbPath];
   cancel = new AbortController();
   /** Runs before the named step changes anything. */
@@ -86,7 +87,7 @@ export class FakeLogos implements NotesUi {
     this.after[name]?.();
     return Promise.resolve(reply);
   }
-  async prepare() { this.calls.push("prepare"); }
+  async prepare(mode: string) { this.mode = mode; this.calls.push("prepare"); }
   async status() { this.calls.push("status"); return this.app; }
   async activate() { this.calls.push("activate"); }
   async restoreFront(bundleId: string) { this.calls.push(`restoreFront:${bundleId}`); }
