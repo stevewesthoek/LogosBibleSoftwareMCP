@@ -78,7 +78,7 @@ pointer and the clipboard the whole time. The owner was using the Mac.
 | The installed 1.4.0 package, with a study of two notes approved in the real window | Passed. Both texts saved exactly |
 | Any other note or notebook | None changed. Every change is compared with all of them |
 | Tools of both servers | The same names, descriptions, parameters and instructions as 1.3.0 |
-| Automated tests | 737 passed |
+| Automated tests | 738 passed |
 
 ### Not tested
 

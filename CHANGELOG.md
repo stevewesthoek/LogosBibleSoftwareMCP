@@ -26,6 +26,7 @@ You can keep using your Mac while an AI assistant changes your Logos notes.
 - A long text no longer runs out of time.
 - `logos-notes chatgpt install` could fail while the endpoint was running, and leave it
   stopped.
+- A request sent right after a finished one could be refused as `busy`.
 
 ### Good to know
 

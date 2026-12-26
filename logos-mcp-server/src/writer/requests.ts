@@ -72,7 +72,12 @@ export class ChangeRequests {
     for (;;) {
       const record = await this.find(id);
       if (!record) throw new Stop("not_found", "No request has that ID.");
-      if (!ACTIVE.has(record.state) || this.deps.now() >= until) return record;
+      if (!ACTIVE.has(record.state)) {
+        // The result is written before the lock is given back. A caller that hears it may send the next request at once.
+        await [...this.active].find((a) => a.id === id)?.done;
+        return record;
+      }
+      if (this.deps.now() >= until) return record;
       await this.deps.sleep(POLL_MS);
     }
   }
