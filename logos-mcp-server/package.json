@@ -20,7 +20,8 @@
     "knowledge-provider"
   ],
   "files": [
-    "dist"
+    "dist",
+    "!dist/writer"
   ],
   "bin": {
     "logos-mcp": "dist/index.js",
