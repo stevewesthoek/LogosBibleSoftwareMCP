@@ -10,5 +10,7 @@ Historical design docs for features that were planned and implemented in this re
 - [2026-10-15-logos54-pr1-fixes-plan.md](2026-10-15-logos54-pr1-fixes-plan.md) — TDD plan for PR 1: Logos book numbers, facet-table note verses, `LOGOS_LINK_STYLE` link builders, Factbook knowledge-base lookup, honest Windows/word-study/search messages, blob header fix.
 - [2026-10-15-logos54-pr2-study-data-plan.md](2026-10-15-logos54-pr2-study-data-plan.md) — TDD plan for PR 2: reading plans in `get_reading_progress`, three new study-data tools, `format: "json"` on read tools, stdio server test harness.
 - [2026-10-15-logos54-pr3-passage-resources-plan.md](2026-10-15-logos54-pr3-passage-resources-plan.md) — TDD plan for PR 3: `find_passage_resources` from catalog coverage, and history-confirmed `open_resource`.
+- [2026-12-26-create-only-note-tool-design.md](2026-12-26-create-only-note-tool-design.md) — Built and shown to work for plain text; awaiting independent review, not ready for production: a separate local tool that creates one verse-anchored note per on-screen approval.
+- [2026-12-26-create-only-note-tool-review-handoff.md](2026-12-26-create-only-note-tool-review-handoff.md) — Brief for an independent engineering and security review of that tool.
 
 *Previously located in `docs/plans/` and `logos-mcp-server/docs/plans/`; consolidated here on 2026-08-03.*
