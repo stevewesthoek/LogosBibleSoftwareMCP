@@ -17,10 +17,12 @@ export function isProgram(url: string): boolean {
   }
 }
 
-/** Fires when the client that started this server closes its input. */
+/** Fires when the client that started this server closes its input or asks it to end. */
 export function whenClosed(input: Readable): AbortSignal {
   const controller = new AbortController();
   for (const event of ["end", "close", "error"]) input.once(event, () => controller.abort());
+  // Without this, Node would end at once, also in the middle of a change.
+  for (const name of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(name, () => controller.abort());
   return controller.signal;
 }
 

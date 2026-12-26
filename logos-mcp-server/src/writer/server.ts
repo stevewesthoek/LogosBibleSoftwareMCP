@@ -125,7 +125,7 @@ export function createNotesServer({ requests, reader, source: fixedSource, remot
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ requestId, waitSeconds }) => guarded(async () => {
-    const found = requests.find(requestId);
+    const found = await requests.find(requestId);
     if (!found) return { state: "none", message: requestId ? "No request has that ID." : "No change has been requested yet." };
     return showRequest(await requests.wait(found.id, (waitSeconds ?? 0) * 1000));
   }));

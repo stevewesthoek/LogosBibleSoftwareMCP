@@ -83,6 +83,8 @@ export async function writeEndpoint(places: EndpointPlaces, cache?: string): Pro
   writeFileSync(agent, plist([
     pair("Label", ENDPOINT_LABEL), `  <key>ProgramArguments</key><array><string>${escape(join(app, "Contents", "MacOS", "logos-notes"))}</string></array>`,
     "  <key>RunAtLoad</key><true/>", "  <key>KeepAlive</key><true/>", "  <key>ThrottleInterval</key><integer>10</integer>",
+    // Time to finish and check a change that is under way.
+    "  <key>ExitTimeOut</key><integer>150</integer>",
     pair("StandardErrorPath", join(places.logs, "endpoint.log")),
   ].join("\n")), { mode: 0o600 });
   return { app, agent };

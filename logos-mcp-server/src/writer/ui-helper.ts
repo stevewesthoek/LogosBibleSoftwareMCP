@@ -28,10 +28,14 @@ func answer(_ value: [String: Any]) -> Never {
   FileHandle.standardOutput.write(data + Data([10]))
   exit(0)
 }
+var problem: String?
 func fail(_ detail: String) -> Never {
+  // Cleaning up can fail as well. The first problem is the one to report.
+  let first = problem == nil
+  problem = problem ?? detail
   // After a possible change the screen stays as it is, for the owner to see.
-  if !changed { cleanUp() }
-  answer(["outcome": changed ? "unknown" : "not_done", "detail": detail])
+  if first && !changed { cleanUp() }
+  answer(["outcome": changed ? "unknown" : "not_done", "detail": problem!])
 }
 
 guard let input = try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: String],
@@ -238,6 +242,7 @@ func newNoteButtons() -> [AXUIElement] { inside(mainWindow()).filter { role($0) 
 func closeButtons() -> [AXUIElement] { inside(mainWindow()).filter { role($0) == "AXButton" && frame($0).size == CGSize(width: 24, height: 16) } }
 /** Letters and digits only: how text is laid out on screen does not matter for recognising it. */
 func letters(_ text: String) -> String { String(String.UnicodeScalarView(text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })) }
+func visible(_ text: String) -> String { text.filter { !$0.isWhitespace } }
 func normal(_ text: String) -> String { text.replacingOccurrences(of: "\u{2013}", with: "-").replacingOccurrences(of: "\u{a0}", with: " ").trimmingCharacters(in: .whitespaces) }
 func shows(_ panel: AXUIElement, notebook title: String) -> Bool {
   inside(panel).filter { role($0) == "AXStaticText" && normal(string($0, "AXValue")) == normal("Notebook: \(title)") }.count == 1
@@ -261,6 +266,8 @@ struct Editor {
       return AXUIElementIsAttributeSettable(e, "AXFocused" as CFString, &settable) == .success && settable.boolValue
     }
   }
+  /** Also compares punctuation. Only for telling two texts with the same letters apart. */
+  func showsExactly(_ text: String, in body: AXUIElement) -> Bool { visible(self.text(body)) == visible(text) }
   func shows(_ text: String, in body: AXUIElement) -> Bool {
     let found = letters(self.text(body))
     // Logos shows a hint in a blank note.
@@ -311,7 +318,11 @@ func open(notebook: (id: String, title: String), note: String? = nil) -> AXUIEle
   configuration.addsToRecentItems = false
   guard let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link could not be made") }
   NSWorkspace.shared.open([url], withApplicationAt: bundle, configuration: configuration)
-  cleanUp = { press(53); pause(0.2); closeOpened(); restorePointer() }
+  cleanUp = {
+    restorePointer()
+    guard inFront() else { return }
+    press(53); pause(0.2); closeOpened()
+  }
   func right() -> AXUIElement? {
     guard let panel = activePanel() else { return nil }
     return shows(panel, notebook: notebook.title) ? panel : nil
@@ -424,7 +435,8 @@ func enterTitle(from current: String?, _ title: String) {
   guard let f = wait(3, field) else { fail("the title could not be edited") }
   choose("Select All")
   pause(0.2)
-  guard paste(title, changes: false, until: { string(f, "AXValue") == title }), let now = focused(), CFEqual(now, f) else { fail("the title was not entered exactly") }
+  // Leaving the field can also save what is in it.
+  guard paste(title, changes: true, until: { string(f, "AXValue") == title }), let now = focused(), CFEqual(now, f) else { fail("the title was not entered exactly") }
   press(36, changes: true)
   guard wait(4, { () -> Bool? in
     guard let panel = activePanel() else { return nil }
@@ -501,7 +513,7 @@ case "startNote":
   }
   // This menu closes with a click elsewhere, not with Escape.
   let earlier = cleanUp
-  cleanUp = { click(CGPoint(x: main.minX - 60, y: main.maxY + 25), "the Notes panel"); earlier() }
+  cleanUp = { if inFront() { click(CGPoint(x: main.minX - 60, y: main.maxY + 25), "the Notes panel") }; earlier() }
   guard let item else { fail("the menu has no New note") }
   let f = frame(item)
   click(CGPoint(x: f.minX + 20, y: f.midY), "New note", stillThere: { frame(item) == f }, changes: true)
@@ -556,7 +568,10 @@ case "enterText":
   guard hasCursor() else { fail("the note's text did not take the cursor") }
   if !current.isEmpty { choose("Select All"); pause(0.3) }
   guard hasCursor() else { fail("the cursor left the note") }
-  guard paste(text, changes: true, until: { editor().flatMap { e in e.body.map { e.shows(text, in: $0) } } ?? false }) else { fail("Logos did not show the new text") }
+  // With the same letters as before, only the punctuation shows that the new
+  // text is there. Until then the clipboard must not be given back.
+  let sameLetters = !current.isEmpty && letters(text) == letters(current)
+  guard paste(text, changes: true, until: { editor().flatMap { e in e.body.map { sameLetters ? e.showsExactly(text, in: $0) : e.shows(text, in: $0) } } ?? false }) else { fail("Logos did not show the new text") }
   waitUntilSaved()
   finish()
 

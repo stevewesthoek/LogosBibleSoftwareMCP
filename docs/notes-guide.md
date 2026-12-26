@@ -92,8 +92,8 @@ Ask in ordinary words. For example:
 
 Then:
 
-1. A window shows every change, with the full text of each note. For a deletion
-   it lists what goes with it.
+1. A window shows every change, with the full text of each note and the passage it
+   is attached to. For a deletion it lists what goes with it.
 2. Click the button to approve, or **Cancel**. Return also means Cancel. The
    window closes by itself after 15 minutes, and that counts as no.
 3. Logos comes to the front. **Leave the mouse and keyboard alone** until your own
@@ -107,9 +107,10 @@ Plain text of up to 20,000 characters, with paragraphs, quotes, any language and
 emoji. Logos turns Bible references into links by itself. A note can be attached
 to a verse, a passage (`Romans 12:6-8`) or a chapter, or to nothing.
 
-Your text is never altered. What Logos would change is refused, with the reason:
-tabs, two spaces in a row, spaces at the start or end of a line, and hidden
-characters. Bold, lists and other formatting cannot be written yet. Replacing the
+Your text is never altered. What Logos would change, or you could not see in the
+window, is refused with the reason: tabs, two spaces in a row, special spaces,
+spaces at the start or end of a line, and hidden characters. So is a passage that
+does not exist, such as Romans 17. Bold, lists and other formatting cannot be written yet. Replacing the
 text of a formatted note removes its formatting; the window warns you.
 
 ### Several changes at once
@@ -117,9 +118,11 @@ text of a formatted note removes its formatting; the window warns you.
 One request can hold up to 60 changes and needs one approval. Deletions need a
 request of their own.
 
-If a request stops halfway, the finished changes stay. Asking for the same thing
-again continues after them: notes with the same text and passage are not made
-twice, and neither is the notebook.
+If a request stops halfway, the finished changes stay. Sending exactly the same
+request again continues after them, and the window says so. If the assistant words
+it differently, it has to add to the notebook that now exists (`addToExisting`).
+Either way, a note with the same text and passage in the same notebook is not made
+twice.
 
 ## Tools
 
@@ -137,15 +140,16 @@ twice, and neither is the notebook.
 | `get_change_request` | Progress and results | `requestId`, `waitSeconds` |
 | `cancel_change_request` | Stops before the next change | `requestId` |
 
-The first four are also in the study server. Two notebooks with the same title are
-never guessed between: use the ID.
+The first four are also in the study server. If two
+notebooks have the same title, use the ID to read them. To change anything in
+them, first rename one in Logos.
 
 ## When something goes wrong
 
 | State | Meaning | What to do |
 |---|---|---|
 | `refused` | Nothing was changed | Follow the reason |
-| `stopped` | Some changes were made, the rest were not started | Ask for the same again |
+| `stopped` | Some changes were made, the rest were not started | Have the same request sent again |
 | `needs_review` | One change is unclear. New requests are blocked | See below |
 
 To settle an unclear change:
@@ -165,16 +169,36 @@ To settle an unclear change:
 
 | Reason | Fix |
 |---|---|
-| `version_not_checked` | Logos was updated. Try one throwaway notebook and note after `logos-notes logos-version` |
+| `version_not_checked` | See [After a Logos update](#after-a-logos-update) |
 | `no_accessibility` | Allow the app under Accessibility, then restart it |
 | `not_done` | Close extra Notes panels in Logos, leave the Mac alone, and try again |
 | `sync_pending` | Logos is still receiving notes. Wait a minute |
 | `changed_since_approval` | Something was edited while the window was open. Ask again |
-| `paused` | ChatGPT was refused three times in a row. It must wait 15 minutes |
+| `paused` | Three requests from ChatGPT in a row were refused, cancelled or not answered. It must wait 15 minutes |
+
+A notebook whose creation ended as unclear is not on the list of notebooks this
+tool made. If you keep it and allow single notebooks only, add it with
+`logos-notes notebooks add`.
 
 **Undo a deletion:** open **Trash** at the bottom of the Notes panel in Logos and
 restore the item. This tool never deletes permanently. A replaced text is not
 kept anywhere, so copy it first if you may want it back.
+
+### After a Logos update
+
+An update can move the buttons this tool uses, so it stops until you accept the
+new version:
+
+1. Open Logos and accept its version:
+
+   ```bash
+   logos-notes logos-version
+   ```
+
+2. Ask for a throwaway notebook with one short note on a verse. Check it in Logos,
+   then ask to delete the notebook.
+3. If anything is refused or unclear, turn the tool off with `logos-notes off` and
+   wait for a new version of it.
 
 ## Turn it off
 
@@ -184,7 +208,7 @@ At once, for every client:
 logos-notes off
 ```
 
-A running request stops before its next change. For ChatGPT only, use
+A running request finishes the change it is making, checks it, and stops. For ChatGPT only, use
 `logos-notes chatgpt off`, or `logos-notes chatgpt disconnect personal` (or
 `business`) to refuse reading too.
 

@@ -1,6 +1,6 @@
 import type { ApprovalItem, ApprovalRequest } from "./approval.js";
 import { isDeletion } from "./operations.js";
-import type { PlannedChange } from "./plan.js";
+import { anchorLabel, type PlannedChange } from "./plan.js";
 
 const count = (n: number, one: string, many = `${n} ${one}s`) => (n === 1 ? `1 ${one}` : many);
 
@@ -13,11 +13,13 @@ export function describePlan(plan: PlannedChange[], source: string): ApprovalReq
         create_note: "Create a Logos note?", update_note: "Replace the text of a Logos note?", move_note: "Move a Logos note?", delete_note: "Move a note to the Logos trash?" }[todo[0].change]
     : deleting ? `Move ${todo.length} items to the Logos trash?` : `Make ${todo.length} changes in Logos?`;
   const done = plan.length - todo.length;
+  const continued = plan.find((c) => c.change === "create_notebook" && c.alreadyDone);
   return {
     title, source, destructive: deleting,
     button: deleting ? "Move to trash" : todo.length === 1 ? "Make this change" : `Make ${todo.length} changes`,
     items: todo.map(describeChange),
     note: [
+      ...(continued ? [`This continues an earlier request, in the notebook “${continued.title}” that it made.`] : []),
       ...(done ? [`${count(done, "other change is", `${done} other changes are`)} already in Logos and will not be repeated.`] : []),
       "Logos will come to the front. Do not use the mouse or keyboard until it finishes.",
     ].join(" "),
@@ -26,6 +28,7 @@ export function describePlan(plan: PlannedChange[], source: string): ApprovalReq
 
 function describeChange(c: PlannedChange): ApprovalItem {
   const book = `“${c.notebook.title}”`;
+  const at = c.note ? anchorLabel(c.note.anchorsJson) : "";
   switch (c.change) {
     case "create_notebook": return { heading: `Create the notebook ${book}` };
     case "rename_notebook": return { heading: `Rename the notebook ${book} to “${c.title}”` };
@@ -42,11 +45,11 @@ function describeChange(c: PlannedChange): ApprovalItem {
       heading: `Create a note in ${book}, ${c.anchor ? `on ${c.anchor}` : "without an anchor"} (${count(c.text!.length, "character")})`, text: c.text,
     };
     case "update_note": return {
-      heading: `Replace a note's text in ${book} (${count(c.text!.length, "character")})`,
+      heading: `Replace the text of a note in ${book}, ${at} (${count(c.text!.length, "character")})`,
       ...(c.note!.formatting.length ? { warning: `This formatting will be lost: ${c.note!.formatting.join(", ")}.` } : {}),
       before: c.note!.text, text: c.text,
     };
-    case "move_note": return { heading: `Move a note from ${book} to “${c.to!.title}”`, text: c.note!.text };
-    case "delete_note": return { heading: `Move a note in ${book} to the trash`, text: c.note!.text || "(empty note)" };
+    case "move_note": return { heading: `Move a note ${at} from ${book} to “${c.to!.title}”`, text: c.note!.text };
+    case "delete_note": return { heading: `Move a note in ${book}, ${at}, to the trash`, text: c.note!.text || "(empty note)" };
   }
 }

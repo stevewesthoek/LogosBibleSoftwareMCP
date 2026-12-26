@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The owner's command for turning changes on and off and choosing what is
 // allowed. The MCP servers offer none of this.
-import { acquireLock, Journal } from "./journal.js";
+import { acquireLock, Journal, requireOldJournalSettled } from "./journal.js";
 import { findNotesDatabases, NotesDatabase } from "./notes-snapshot.js";
 import { PERMISSIONS, type Permission } from "./operations.js";
 import { endpointPlaces, removeEndpoint, startEndpoint, writeEndpoint } from "./endpoint.js";
@@ -66,7 +66,9 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
     case "status": {
       show(settings, deps);
       const open = new Journal(dir).unresolved();
-      print(open ? `Needs you: request ${open.id} has an unclear result. Run "logos-notes review".` : "Nothing needs review.");
+      const old = earlierVersionProblem(dir);
+      if (old) print(`Needs you: ${old}`);
+      else print(open ? `Needs you: request ${open.id} has an unclear result. Run "logos-notes review".` : "Nothing needs review.");
       return 0;
     }
     case "on": case "off":
@@ -132,8 +134,14 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
       if (!release) throw new Stop("busy", "A request is running. Try again when it has finished.");
       try {
         const journal = new Journal(dir);
+        journal.closeInterrupted();
         const open = journal.unresolved();
         if (!open) {
+          const old = earlierVersionProblem(dir);
+          if (old) {
+            print(old);
+            return 1;
+          }
           print("Nothing needs review.");
           return 0;
         }
@@ -148,6 +156,15 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
     }
     default:
       return usage();
+  }
+}
+
+function earlierVersionProblem(dir: string): string | null {
+  try {
+    requireOldJournalSettled(dir);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
   }
 }
 

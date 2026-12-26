@@ -36,7 +36,7 @@ export type ChangeSummary = z.infer<typeof ChangeSchema>;
 const EntrySchema = z.union([
   z.strictObject({
     id: z.uuid(), at: z.iso.datetime(), state: z.enum(STATES),
-    source: z.string().optional(), changes: z.array(ChangeSchema).optional(), reason: z.string().optional(), message: z.string().optional(),
+    source: z.string().optional(), request: z.string().optional(), changes: z.array(ChangeSchema).optional(), reason: z.string().optional(), message: z.string().optional(),
   }),
   z.strictObject({
     id: z.uuid(), at: z.iso.datetime(), step: z.number().int().min(0), result: z.enum(RESULTS),
@@ -57,6 +57,8 @@ export interface RequestRecord {
   at: string;
   state: RequestState;
   source: string;
+  /** Hash of what was asked, to recognise the same request when it is repeated. */
+  request?: string;
   reason?: string;
   message?: string;
   changes: RecordedChange[];
@@ -120,7 +122,7 @@ export class Journal {
       return;
     }
     if (!record) {
-      record = { id: entry.id, submittedAt: entry.at, at: entry.at, state: entry.state, source: entry.source ?? "unknown", changes: [] };
+      record = { id: entry.id, submittedAt: entry.at, at: entry.at, state: entry.state, source: entry.source ?? "unknown", ...(entry.request ? { request: entry.request } : {}), changes: [] };
       byId.set(entry.id, record);
     }
     record.at = entry.at;
@@ -154,14 +156,29 @@ export class Journal {
       r.state === "needs_review" || (r.state !== "reviewed" && r.changes.some((c) => c.result === "started" || c.result === "unclear")));
   }
 
-  /** Closes requests whose program stopped between changes, when nothing is unclear. */
+  /** Closes requests whose program ended before it could. Only call while holding the lock. */
   closeInterrupted(): void {
-    if (this.unresolved()) return;
     for (const r of this.records()) {
       if (r.state !== "waiting" && r.state !== "running") continue;
+      if (r.changes.some((c) => c.result === "started" || c.result === "unclear")) {
+        this.append({ id: r.id, state: "needs_review", reason: "interrupted", message: "The program ended in the middle of a change, which may be incomplete. New requests wait until the owner has reviewed it." });
+        continue;
+      }
       const made = r.changes.some((c) => c.result === "done");
       this.append({ id: r.id, state: made ? "stopped" : "refused", reason: "interrupted", message: "The program stopped before the next change." });
     }
+  }
+
+  /** What earlier runs of the same request already did, by the change's place in it. */
+  earlier(request: string): Map<number, { noteId?: string; notebookId?: string }> {
+    const found = new Map<number, { noteId?: string; notebookId?: string }>();
+    for (const r of this.records()) {
+      if (r.request !== request) continue;
+      for (const [index, { result, noteId, notebookId }] of r.changes.entries()) {
+        if (result === "done" || result === "already_done") found.set(index, { noteId, notebookId });
+      }
+    }
+    return found;
   }
 
   /** IDs of notebooks made through this tool. */

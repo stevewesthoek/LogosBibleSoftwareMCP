@@ -2,10 +2,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { AddressInfo } from "net";
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NotebookReader } from "../../src/services/notebooks.js";
+import { acquireLock } from "../../src/writer/journal.js";
 import { runCli, USAGE, type CliDeps } from "../../src/writer/cli.js";
 import { startRemote } from "../../src/writer/remote.js";
 import { grantAccess, revokeAccess, secretPath } from "../../src/writer/remote-access.js";
@@ -68,11 +69,37 @@ describe("the notes server", () => {
   it("cancels a request that still waits for the owner", async () => {
     const requests = new ChangeRequests({ ...logos.deps(), approve: (_r, signal) => new Promise((done) => signal.addEventListener("abort", () => done("declined"))) });
     const requestId = await requests.submit({ operations: [{ change: "delete_note", noteId: OLD_NOTE }], source: "t", remote: false });
-    expect(requests.find(requestId)?.state).toBe("waiting");
+    expect((await requests.find(requestId))?.state).toBe("waiting");
     expect(requests.cancel(requestId)).toBe(true);
     await requests.idle();
-    expect(requests.find(requestId)).toMatchObject({ state: "refused", reason: "cancelled" });
+    expect(await requests.find(requestId)).toMatchObject({ state: "refused", reason: "cancelled" });
     expect(logos.steps).toEqual([]);
+  });
+  it("finishes and checks a change under way before the program ends", async () => {
+    const ending = new AbortController();
+    const requests = new ChangeRequests(logos.deps(), ending.signal);
+    logos.after.startNote = () => ending.abort();
+    const requestId = await requests.submit({ operations: [{ change: "create_note", notebook: "Study", text: "One" }, { change: "create_note", notebook: "Study", text: "Two" }], source: "t", remote: false });
+    await requests.idle();
+    expect(await requests.find(requestId)).toMatchObject({ state: "stopped", changes: [{ result: "done" }, { result: "waiting" }] });
+  });
+  it.each([["started", "needs_review"], [null, "refused"]] as const)("reports a request whose program died (%s) as %s", async (step, state) => {
+    const lost = "5b0e8bb6-6a5c-4f3a-9d3a-0a4f1f0d2c11";
+    logos.journal.append({ id: lost, state: "running", source: "t", changes: [{ change: "create_note", notebook: "Study" }] });
+    if (step) logos.journal.append({ id: lost, step: 0, result: step });
+    const requests = new ChangeRequests(logos.deps());
+    const release = await acquireLock(logos.dir);
+    expect((await requests.find(lost))?.state).toBe("running");
+    await release!();
+    expect(await requests.find(lost)).toMatchObject({ state, reason: "interrupted" });
+    expect(Boolean(logos.journal.unresolved())).toBe(state === "needs_review");
+  });
+  it("counts cancelled windows as refusals for ChatGPT", async () => {
+    logos.clock = Date.now();
+    const requests = new ChangeRequests({ ...logos.deps(), approve: (_r, signal) => new Promise((done) => signal.addEventListener("abort", () => done("declined"))) });
+    const ask = () => requests.submit({ operations: [{ change: "delete_note", noteId: OLD_NOTE }], source: "ChatGPT, personal account", remote: true });
+    for (let i = 0; i < 3; i++) { requests.cancel(await ask()); await requests.idle(); }
+    expect(ask).toThrow(/last three/);
   });
   it("pauses ChatGPT after three refusals in a row, but not this Mac's own clients", async () => {
     logos.answer = "declined";
@@ -178,6 +205,13 @@ describe("the owner's command", () => {
     expect(lines.join("\n")).toContain("New note");
     expect(lines.join("\n")).not.toContain("Private");
     expect(logos.journal.unresolved()?.id).toBe(r.id);
+  });
+  it("says so when the first version left something unclear", async () => {
+    mkdirSync(logos.dir, { recursive: true });
+    writeFileSync(join(logos.dir, "journal.jsonl"), '{"requestId":"a","state":"typing"}\n');
+    await run("status");
+    expect(lines.join("\n")).toMatch(/Needs you: The earlier version/);
+    expect(await run("review")).toBe(1);
   });
   it("refuses settings that others can change", async () => {
     await run("logos-version");

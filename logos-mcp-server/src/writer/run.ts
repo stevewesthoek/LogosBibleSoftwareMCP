@@ -69,8 +69,11 @@ export function previewChanges(request: ChangeRequest, deps: RunDeps): PlannedCh
   const settings = loadAllowed(request, deps);
   const databases = deps.databases();
   if (databases.length !== 1) throw new Stop("account_unclear", `${databases.length} Logos accounts were found instead of one.`);
-  return planChanges(request.operations, { db: new NotesDatabase(databases[0]), settings, ownNotebooks: new Journal(deps.dir).ownNotebooks() });
+  const journal = new Journal(deps.dir);
+  return planChanges(request.operations, { db: new NotesDatabase(databases[0]), settings, ownNotebooks: journal.ownNotebooks(), earlier: journal.earlier(requestHash(request)) });
 }
+
+const requestHash = (request: ChangeRequest) => hashText(JSON.stringify(request.operations));
 
 /** Whether an approved change can still be made to exactly what the owner saw. */
 function requireUnchanged(before: PlannedChange[], after: PlannedChange[]): void {
@@ -97,18 +100,18 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
   try {
     requireOldJournalSettled(deps.dir);
     const journal = new Journal(deps.dir);
+    journal.closeInterrupted();
     const open = journal.unresolved();
     if (open) throw new Stop("review_required", `Request ${open.id} has an unclear result. The owner must review it before any new change.`);
-    journal.closeInterrupted();
 
-    const context = (): Parameters<typeof planChanges>[1] => ({ db, settings: loadAllowed(request, deps), ownNotebooks: journal.ownNotebooks() });
+    const context = (): Parameters<typeof planChanges>[1] => ({ db, settings: loadAllowed(request, deps), ownNotebooks: journal.ownNotebooks(), earlier: journal.earlier(requestHash(request)) });
     await ui.prepare();
     const { app, path } = await requireLogos(loadAllowed(request, deps), deps);
     const db = new NotesDatabase(path);
     const plan = planChanges(request.operations, context());
 
     const id = randomUUID();
-    journal.append({ id, state: "waiting", source: request.source, changes: plan.map(summary) });
+    journal.append({ id, state: "waiting", source: request.source, request: requestHash(request), changes: plan.map(summary) });
     const step = (index: number, result: StepResult, more: { noteId?: string; notebookId?: string; reason?: string } = {}) =>
       journal.append({ id, step: index, result, ...more });
     onRecorded(id);
@@ -221,7 +224,8 @@ function requireTargetAsPlanned(change: PlannedChange, target: (n: PlannedNotebo
   }
   if (change.note) {
     const row = db.note({ id: change.note.id });
-    if (!row?.live || row.text !== change.note.text || row.anchorsJson !== change.note.anchorsJson || row.notebookId !== change.notebook.id) throw changed("The note");
+    if (!row?.live || row.text !== change.note.text || row.anchorsJson !== change.note.anchorsJson || row.notebookId !== change.notebook.id ||
+      JSON.stringify(row.formatting) !== JSON.stringify(change.note.formatting) || row.readable !== change.note.readable) throw changed("The note");
   }
 }
 

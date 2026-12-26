@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireLock } from "../../src/writer/journal.js";
-import type { Operation } from "../../src/writer/operations.js";
+import { checkAnchor, type Operation } from "../../src/writer/operations.js";
 import { Stop } from "../../src/writer/types.js";
 import { FakeLogos, HIGHLIGHT, id, OLD_NOTE, richText, SERMON_NOTE, SERMONS, STUDY } from "./fake-logos.js";
 
@@ -46,7 +46,8 @@ describe("each change", () => {
     expect((await logos.run([{ change: "rename_notebook", notebook: "Gifts", title: "Spiritual gifts" }])).state).toBe("finished");
     expect((await logos.run([{ change: "delete_notebook", notebook: "Sermons" }])).state).toBe("finished");
     expect(logos.db.prepare("SELECT IsTrashed FROM Notebooks WHERE ExternalId = ?").get(SERMONS)).toEqual({ IsTrashed: 1 });
-    expect(await refusal([{ change: "delete_note", noteId: SERMON_NOTE }])).toBe("note_in_trash");
+    expect(await refusal([{ change: "update_note", noteId: SERMON_NOTE, text: "x" }])).toBe("note_in_trash");
+    expect(await logos.run([{ change: "delete_note", noteId: SERMON_NOTE }])).toMatchObject({ changes: [{ result: "already_done" }] });
     expect(logos.row(OLD_NOTE).IsTrashed).toBe(0);
   });
 });
@@ -60,7 +61,7 @@ describe("what the owner sees", () => {
   });
   it("names what a deletion takes with it", async () => {
     await logos.run([{ change: "delete_notebook", notebook: "Sermons" }]);
-    expect(logos.approvals[0]).toMatchObject({ destructive: true, button: "Move to trash", items: [{ warning: "Its 1 note and 1 highlight go to the trash with it.", text: "1. Sermon idea" }] });
+    expect(logos.approvals[0]).toMatchObject({ destructive: true, button: "Move to trash", items: [{ warning: "Its 1 note and 1 highlight go to the trash with it.", text: "1. Sermon idea (without an anchor)" }] });
   });
   it("shows old and new text and lost formatting", async () => {
     logos.db.prepare("UPDATE Notes SET ContentRichText = ? WHERE ExternalId = ?").run('<Paragraph><Run FontBold="True" Text="Old note"/></Paragraph>', OLD_NOTE);
@@ -123,6 +124,60 @@ describe("a study", () => {
   it("does not mind Logos's own sync bookkeeping between changes", async () => {
     logos.onSleep = () => logos.db.exec("UPDATE Notes SET RevisionToken = hex(randomblob(4)), IsSyncing = 1 - IsSyncing; UPDATE Notebooks SET RevisionToken = hex(randomblob(4))");
     expect((await logos.run(study)).state).toBe("finished");
+  });
+});
+
+describe("changes in one request that concern each other", () => {
+  const same: Operation = { change: "create_note", notebook: "Study", anchor: "Romans 8:28", text: "Old note" };
+  const inStudy = () => logos.db.prepare("SELECT count(*) AS n FROM Notes WHERE NotebookExternalId = ? AND IsTrashed = 0").get(STUDY);
+  it.each<[string, Operation]>([
+    ["moves away", { change: "move_note", noteId: OLD_NOTE, notebook: "Sermons" }],
+    ["rewrites", { change: "update_note", noteId: OLD_NOTE, text: "Other" }],
+  ])("does not count a note as made when an earlier change %s it", async (_what, first) => {
+    expect(await logos.run([first, same])).toMatchObject({ state: "finished", changes: [{ result: "done" }, { result: "done" }] });
+    expect(logos.db.prepare("SELECT count(*) AS n FROM Notes WHERE NotebookExternalId = ? AND ContentRichText = ?").get(STUDY, richText("Old note"))).toEqual({ n: 1 });
+    expect(await logos.run([first, same])).toMatchObject({ changes: [{ result: "already_done" }, { result: "already_done" }] });
+  });
+  it("refuses to move a note next to an equal new one, and to change one it counts as made", async () => {
+    const move: Operation = { change: "move_note", noteId: OLD_NOTE, notebook: "Sermons" };
+    expect(await refusal([move, { ...same, notebook: "Sermons" }])).toBe("duplicate");
+    expect(await refusal([{ ...same, notebook: "Sermons" }, move])).toBe("duplicate");
+    expect(await refusal([same, move])).toBe("note_used_twice");
+    expect(inStudy()).toEqual({ n: 1 });
+  });
+  it("adds a study to an old notebook only when that is asked", async () => {
+    await logos.run(study);
+    expect(await refusal([study[0], { change: "create_note", notebook: "Gifts", text: "Another study" }])).toBe("title_in_use");
+  });
+});
+
+describe("repeating a request that stopped halfway", () => {
+  const stopAt = (method: "trashNote" | "trashNotebook" | "startNote", n: number) => {
+    let calls = 0;
+    logos.before[method] = () => { if (++calls === n) logos.replies[method] = { outcome: "not_done", detail: "x" }; };
+  };
+  const again = async (operations: Operation[]) => {
+    expect((await logos.run(operations)).state).toBe("stopped");
+    logos.before = {}; logos.replies = {};
+    return logos.run(operations);
+  };
+  it("continues deleting notes", async () => {
+    logos.addNote(id(150), STUDY, "Second");
+    stopAt("trashNote", 2);
+    expect(await again([{ change: "delete_note", noteId: OLD_NOTE }, { change: "delete_note", noteId: id(150) }])).toMatchObject({ state: "finished", changes: [{ result: "already_done" }, { result: "done" }] });
+  });
+  it("continues deleting notebooks named by title", async () => {
+    stopAt("trashNotebook", 2);
+    expect(await again([{ change: "delete_notebook", notebook: "Study" }, { change: "delete_notebook", notebook: "Sermons" }])).toMatchObject({ state: "finished", changes: [{ result: "already_done" }, { result: "done" }] });
+  });
+  it("continues after a rename by the old title", async () => {
+    stopAt("startNote", 1);
+    expect(await again([{ change: "rename_notebook", notebook: "Study", title: "Romans" }, { change: "create_note", notebook: "Romans", text: "New" }])).toMatchObject({ state: "finished", changes: [{ result: "already_done" }, { result: "done" }] });
+    expect(logos.approvals.at(-1)!.items).toHaveLength(1);
+  });
+  it("does not take another notebook in the trash for the one asked", async () => {
+    await logos.run([{ change: "delete_notebook", notebook: "Study" }]);
+    expect(await refusal([{ change: "delete_notebook", notebook: "Study" }, { change: "delete_notebook", notebook: "Sermons" }])).toBe("notebook_missing");
   });
 });
 
@@ -207,6 +262,15 @@ describe("before anything is asked", () => {
     ["a bad passage", [{ ...create, anchor: "Hezekiah 3:1" }], "invalid_anchor"],
     ["a hidden character", [{ ...create, text: "a\u202Eb" }], "invalid_text"],
     ["a broken character", [{ ...create, text: "a\ud800b" }], "invalid_text"],
+    ["hidden tag characters", [{ ...create, text: "a\u{e0041}b" }], "invalid_text"],
+    ["a direction mark", [{ ...create, text: "a\u200fb" }], "invalid_text"],
+    ["a blank that looks like nothing", [{ ...create, text: "a\u3164b" }], "invalid_text"],
+    ["a joiner between Latin letters", [{ ...create, text: "a\u200db" }], "invalid_text"],
+    ["a narrow non-breaking space", [{ ...create, text: "a\u202fb" }], "invalid_text"],
+    ["a chapter that does not exist", [{ ...create, anchor: "Romans 17:1" }], "invalid_anchor"],
+    ["a verse that does not exist", [{ ...create, anchor: "John 3:99" }], "invalid_anchor"],
+    ["a passage that ends before it starts", [{ ...create, anchor: "Romans 8:39-28" }], "invalid_anchor"],
+    ["a range past the last verse", [{ ...create, anchor: "Romans 8:28-40" }], "invalid_anchor"],
     ["a tab", [{ ...create, text: "a\tb" }], "invalid_text"],
     ["two spaces in a row", [{ ...create, text: "a  b" }], "invalid_text"],
     ["an indented line", [{ ...create, text: "a\n b" }], "invalid_text"],
@@ -217,12 +281,13 @@ describe("before anything is asked", () => {
     expect(await refusal(operations)).toBe(code);
     expect(logos.approvals).toEqual([]);
   });
-  it("finds a notebook among namesakes only by its ID", async () => {
+  it("refuses changes in one of two namesakes", async () => {
     const twin = logos.addNotebook("Study");
     expect(await refusal([create])).toBe("notebook_ambiguous");
-    // The interface shows titles, so a namesake also blocks the change itself.
-    expect((await logos.run([{ ...create, notebook: twin }])).state).toBe("refused");
-    expect(logos.steps).toEqual([]);
+    // The interface shows titles, so nobody is asked about one of two namesakes.
+    expect(await refusal([{ ...create, notebook: twin }])).toBe("notebook_ambiguous");
+    expect(await refusal([{ change: "delete_note", noteId: OLD_NOTE }])).toBe("notebook_ambiguous");
+    expect(logos.approvals).toEqual([]);
   });
   it("keeps to the owner's notebooks, and to those it created", async () => {
     logos.settings.notebooks = ["Study"];
@@ -239,6 +304,24 @@ describe("before anything is asked", () => {
       rename: { change: "rename_notebook", notebook: "Study", title: "x" }, delete: { change: "delete_note", noteId: OLD_NOTE },
     };
     expect(await refusal([operations[kind]])).toBe("change_not_allowed");
+  });
+  it("names where a note is attached", async () => {
+    await logos.run([{ change: "delete_note", noteId: OLD_NOTE }, { change: "delete_note", noteId: SERMON_NOTE }]);
+    expect(logos.approvals[0].items.map((i) => i.heading)).toEqual(["Move a note in “Study”, on Romans 8:28, to the trash", "Move a note in “Sermons”, without an anchor, to the trash"]);
+  });
+  it("stops when a later note got formatting that nobody was warned about", async () => {
+    // It arrives between the first change's check and the second change.
+    logos.tidy = async () => void logos.db.prepare("UPDATE Notes SET ContentRichText = ? WHERE ExternalId = ?").run('<Paragraph><Run FontBold="True" Text="Sermon idea"/></Paragraph>', SERMON_NOTE);
+    const r = await logos.run([{ change: "update_note", noteId: OLD_NOTE, text: "New" }, { change: "update_note", noteId: SERMON_NOTE, text: "New too" }]);
+    expect(r).toMatchObject({ state: "stopped", reason: "changed_since_approval", changes: [{ result: "done" }, { result: "waiting" }] });
+  });
+  it("keeps emoji and scripts that need joiners", async () => {
+    const text = "👩‍👩‍👧 ❤️ 👍🏽 نمی‌خواهم क्‍ष 你好　世界";
+    const r = await logos.run([{ change: "create_note", notebook: "Study", text }]);
+    expect(logos.row(r.changes[0].noteId!).ContentRichText).toBe(richText(text));
+  });
+  it.each(["Psalm 119:176", "3 John 15", "Jude 25", "Romans 8", "Genesis 1:31-2:3", "Esther 10:3"])("accepts %s", (anchor) => {
+    expect(() => checkAnchor(anchor)).not.toThrow();
   });
   it("treats Windows line breaks as line breaks", async () => {
     const r = await logos.run([{ ...create, text: "One\r\nTwo" }]);
