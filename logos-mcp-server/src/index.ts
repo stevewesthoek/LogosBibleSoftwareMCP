@@ -3,8 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { existsSync } from "fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { isProgram } from "./services/program.js";
 import {
   SERVER_NAME,
   SERVER_VERSION,
@@ -1247,7 +1246,7 @@ export function createMcpServer() {
   return server;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isProgram(import.meta.url)) {
   const profile = process.env.LOGOS_MCP_PROFILE ?? "full";
   const factory = profile === "full"
     ? createMcpServer

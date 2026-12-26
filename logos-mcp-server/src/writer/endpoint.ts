@@ -4,6 +4,7 @@ import { homedir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { promisify } from "util";
+import { lastingNodePath } from "../services/program.js";
 import { buildSwift } from "./swift-build.js";
 import { Stop } from "./types.js";
 
@@ -22,7 +23,7 @@ export interface EndpointPlaces {
 }
 export const endpointPlaces = (home = homedir()): EndpointPlaces => ({
   apps: join(home, "Applications"), agents: join(home, "Library", "LaunchAgents"), logs: join(home, "Library", "Logs", "logos-notes"),
-  node: process.execPath, script: join(dirname(fileURLToPath(import.meta.url)), "remote.js"),
+  node: lastingNodePath(), script: join(dirname(fileURLToPath(import.meta.url)), "remote.js"),
 });
 
 /**

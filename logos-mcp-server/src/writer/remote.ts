@@ -7,7 +7,8 @@ import { CONNECTIONS, identify } from "./remote-access.js";
 import { ChangeRequests } from "./requests.js";
 import { createNotesServer } from "./server.js";
 import { writerDir } from "./settings.js";
-import { isProgram, systemDeps } from "./system.js";
+import { isProgram } from "../services/program.js";
+import { systemDeps } from "./system.js";
 
 export const REMOTE_PORT = 3124;
 export const REMOTE_PATH = "/mcp";

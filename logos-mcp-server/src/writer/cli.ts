@@ -10,7 +10,7 @@ import { confirmReviewed, describeUnclear } from "./review.js";
 import { readSettings, saveSettings, writerDir } from "./settings.js";
 import { Stop, type AppStatus, type WriterSettings } from "./types.js";
 import { REMOTE_PATH, REMOTE_PORT } from "./remote.js";
-import { isProgram } from "./system.js";
+import { isProgram } from "../services/program.js";
 import { createUi } from "./ui-helper.js";
 
 export const USAGE = `logos-notes: choose what AI assistants may change in your Logos notes
