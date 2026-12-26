@@ -221,13 +221,15 @@ export class Journal {
  * holds it for a child that lives only as long as this process's pipe to it,
  * so a crash frees the lock and no stale lock file has to be judged.
  *
+ * @param waitSeconds - How long to wait for another process to give it back.
+ * @param name - The lock's file. The library reader also holds one of its own.
  * @returns A release function, or null when another process holds the lock.
  */
-export async function acquireLock(dir: string): Promise<(() => Promise<void>) | null> {
+export async function acquireLock(dir: string, waitSeconds = 0, name = "writer.lock"): Promise<(() => Promise<void>) | null> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const child = spawn(
     "/usr/bin/lockf",
-    ["-k", "-s", "-t", "0", join(dir, "writer.lock"), "/bin/sh", "-c", "echo locked; exec cat >/dev/null"],
+    ["-k", "-s", "-t", String(waitSeconds), join(dir, name), "/bin/sh", "-c", "echo locked; exec cat >/dev/null"],
     { stdio: ["pipe", "pipe", "ignore"] },
   );
   const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
@@ -245,6 +247,24 @@ export async function acquireLock(dir: string): Promise<(() => Promise<void>) | 
       else reject(new Stop("lock_failed", `The lock could not be taken (exit ${code}).`));
     });
   });
+}
+
+/** Held, together with the writer's lock, while a book is being read. */
+export const READING_LOCK = "reading.lock";
+const READING_WAIT_SECONDS = 30;
+
+/**
+ * The writer's lock for a change. A book that is being read is waited for,
+ * because that takes seconds. Another change can take minutes, and is not.
+ */
+export async function acquireForChange(dir: string): Promise<(() => Promise<void>) | null> {
+  const free = await acquireLock(dir);
+  if (free) return free;
+  const reading = await acquireLock(dir, 0, READING_LOCK);
+  if (!reading) return acquireLock(dir, READING_WAIT_SECONDS);
+  await reading();
+  // The read may have ended between the two looks.
+  return acquireLock(dir);
 }
 
 /**

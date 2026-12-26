@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import type { Approval, ApprovalRequest } from "./approval.js";
 import { describePlan } from "./describe.js";
-import { acquireLock, Journal, requireOldJournalSettled, type ChangeSummary, type StepResult } from "./journal.js";
+import { acquireForChange, Journal, requireOldJournalSettled, type ChangeSummary, type StepResult } from "./journal.js";
 import { compareAll, hasAnchor, NotesDatabase, type Fingerprints, type NoteRow } from "./notes-snapshot.js";
 import { hashText, permissionFor, type Operation } from "./operations.js";
 import { planChanges, type PlannedChange, type PlannedNotebook } from "./plan.js";
@@ -98,7 +98,7 @@ function requireUnchanged(before: PlannedChange[], after: PlannedChange[]): void
 export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecorded: (id: string) => void, signal: AbortSignal): Promise<void> {
   const { ui } = deps;
   loadAllowed(request, deps);
-  const release = await acquireLock(deps.dir);
+  const release = await acquireForChange(deps.dir);
   if (!release) throw new Stop("busy", "Another request is waiting or running. Look it up with get_change_request, and submit this one when it has finished.");
   let previousApp = "";
   try {

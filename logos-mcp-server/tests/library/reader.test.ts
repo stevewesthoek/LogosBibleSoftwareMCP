@@ -1,0 +1,198 @@
+import { execFileSync } from "child_process";
+import { existsSync, mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { bookLink, citationOf, citesBook, isPlace } from "../../src/library/places.js";
+import { LibraryReader, type HelperReply, type ReaderDeps } from "../../src/library/reader.js";
+import { READER_SOURCE } from "../../src/library/reader-helper.js";
+import { acquireForChange, acquireLock, READING_LOCK } from "../../src/writer/journal.js";
+import { buildSwift } from "../../src/writer/swift-build.js";
+
+const canBuild = process.platform === "darwin" && existsSync("/usr/bin/swiftc");
+const PASSAGE = { kind: "bible", reference: "Romans 8:28" } as const;
+const CITATION = "The Test Bible. (2020). Press.\nExported from Logos Bible Study, today.";
+const TABS = "10,43;150,43";
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-reader-")); });
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** A Logos that answers like the helper, and remembers what it was asked. */
+function fakeLogos(change: Partial<{ place: string; lines: string[]; newTab: boolean; confirmed: boolean; away: string; answers: Record<string, HelperReply[]> }> = {}) {
+  const logos = { place: "Romans 8:28", lines: ["28 And we know", CITATION], newTab: true, confirmed: true, away: "", answers: {} as Record<string, HelperReply[]>, ...change };
+  const steps: string[] = [];
+  let clock = 0;
+  const deps: ReaderDeps = {
+    dir,
+    helper: async (command, request = {}) => {
+      steps.push(command === "close" ? `close ${request.tabs} ${request.away}`.trim() : command);
+      const special = logos.answers[command]?.shift();
+      if (special) return special;
+      const done = { outcome: "done", detail: "" };
+      if (command === "open") return { ...done, tabs: TABS, away: logos.away };
+      if (command === "tab") return { ...done, added: logos.newTab ? 1 : 0 };
+      if (command === "read") return { ...done, place: logos.place, pages: "1 of 1", lines: logos.lines };
+      return done;
+    },
+    watch: () => async () => logos.confirmed,
+    library: () => new Map([["LLS:TEST", "The Test Bible (TB)"], ["LLS:TEST2", "The Second Test Bible"]]),
+    sleep: async (ms) => void (clock += ms),
+    now: () => clock,
+  };
+  return { reader: new LibraryReader(deps), steps };
+}
+const IN_USE = { outcome: "in_use", detail: "Logos is being used" };
+const code = (work: () => Promise<unknown>) => (async () => work())().then(() => "read", (error: { code?: string }) => error.code);
+
+describe("places in books", () => {
+  it("makes the links Logos understands", () => {
+    expect(bookLink("LLS:LEB", PASSAGE)).toBe("logosres:LLS%3ALEB;ref=bible.Ro8.28");
+    expect(bookLink("LLS:BOOK", { kind: "page", page: "xii" })).toBe("logosres:LLS%3ABOOK;ref=page.p_xii");
+    expect(bookLink("LLS:LEX", { kind: "headword", headword: "ברית" })).toBe(`logosres:LLS%3ALEX;hw=${encodeURIComponent("ברית")}`);
+  });
+  it("cannot be used to add something else to a link", () => {
+    expect(bookLink("LLS:A;ref=x", { kind: "headword", headword: "a;ref=page.p_1" })).toBe("logosres:LLS%3AA%3Bref%3Dx;hw=a%3Bref%3Dpage.p_1");
+  });
+  it("accepts only the place that was asked for", () => {
+    expect(isPlace("Romans 8:28", PASSAGE)).toBe(true);
+    expect(isPlace("Psalm 23:1", { kind: "bible", reference: "Psalms 23" })).toBe(true);
+    expect(isPlace("Jude 3", { kind: "bible", reference: "Jude 1:3" })).toBe(true);
+    for (const other of ["Romans 8:29", "Romans 9:28", "John 8:28", "Page 8", ""]) expect(isPlace(other, PASSAGE)).toBe(false);
+    expect(isPlace("Page 100", { kind: "page", page: "100" })).toBe(true);
+    expect(isPlace("Page 10", { kind: "page", page: "100" })).toBe(false);
+    expect(isPlace("Covenant", { kind: "headword", headword: "covenant" })).toBe(true);
+    expect(isPlace("Covenant Code", { kind: "headword", headword: "covenant" })).toBe(false);
+  });
+  it("recognises a book by its citation, also when Logos words the title a little differently", () => {
+    expect(citesBook("Harris, W. (Ed.). (2012). The Lexham English\nBible. Lexham Press.", "The Lexham English Bible (LEB)", [])).toBe(true);
+    expect(citesBook("Hahn, S. W. (2009). Kinship by covenant: a canonical approach to the\nfulfillment of God’s saving promises.", "Kinship by Covenant: A Canonical Approach to the Fulfilment of God’s Saving Promises", [])).toBe(true);
+    const ephesians = "Ephesians 1–3: Introduction, Translation, and Commentary on Chapters 1–3";
+    expect(citesBook("Barth, M. (1974). Ephesians: Introduction, translation, and commentary\non chapters 1–3 (Vol. 34).", ephesians, [])).toBe(true);
+    expect(citesBook("Barth, M. (1974). Ephesians: Introduction, translation, and commentary\non chapters 4–6 (Vol. 34A).", ephesians, [])).toBe(false);
+    for (const [citation, title] of [["The Holy Bible: English Standard Version. (2025).", "The New King James Version"], ["anything", "(LEB)"], ["", "The Holy Bible"]]) expect(citesBook(citation, title, [])).toBe(false);
+  });
+  it("tells apart titles that contain each other", () => {
+    const library = ["King James Version", "The New King James Version", "English Standard Version", "The Holy Bible: English Standard Version"];
+    expect(citesBook("The New King James Version. (1982). Thomas Nelson.", "King James Version", library)).toBe(false);
+    expect(citesBook("The New King James Version. (1982). Thomas Nelson.", "The New King James Version", library)).toBe(true);
+    expect(citesBook("The Holy Bible: King James Version. (2009).", "King James Version", library)).toBe(true);
+    expect(citesBook("The Holy Bible: English Standard Version. (2025).", "English Standard Version", library)).toBe(true);
+    const devotions = ["Knowing Jesus: 52 Devotions to Grow Your Family's Faith", "Knowing Mercy: 52 Devotions to Grow Your Family's Faith"];
+    expect(citesBook(devotions[1], devotions[0], devotions)).toBe(false);
+    expect(citesBook(devotions[0], devotions[0], devotions)).toBe(true);
+  });
+  it("looks only at the citation, and not at the text above it", () => {
+    expect(citationOf(["This text is about The Test Bible.", CITATION, "3"])).toBe(CITATION);
+    expect(citationOf(["The Test Bible"])).toBe("");
+  });
+});
+
+describe("reading a book", () => {
+  it("reads, and closes the tab it opened", async () => {
+    const { reader, steps } = fakeLogos({ away: "minimized" });
+    expect(await reader.read("LLS:TEST", PASSAGE)).toMatchObject({ resourceId: "LLS:TEST", place: "Romans 8:28", link: "logosres:LLS%3ATEST;ref=bible.Ro8.28", lines: ["28 And we know", CITATION], tidied: true });
+    expect(steps).toEqual(["open", "read", "tab", `close ${TABS} minimized`]);
+  });
+  it("returns the owner's own tab to where it was", async () => {
+    const { reader, steps } = fakeLogos({ newTab: false });
+    await reader.read("LLS:TEST", PASSAGE);
+    expect(steps).toEqual(["open", "read", "tab", "back", `close ${TABS}`]);
+  });
+  it("does not go back in a tab that did not move", async () => {
+    const { reader, steps } = fakeLogos({ newTab: false, confirmed: false });
+    await reader.read("LLS:TEST", PASSAGE);
+    expect(steps).toEqual(["open", "read", `close ${TABS}`]);
+  });
+  it.each([
+    ["another place", { place: "Romans 8:1" }, "wrong_place"],
+    ["a notebook of the owner's", { place: "", confirmed: false }, "wrong_place"],
+    ["another book at the same place, although the right one opened too", { confirmed: true, lines: ["28 And we know", "The Second Test Bible. (2020). Press.\nExported from Logos Bible Study, today."] }, "wrong_book"],
+    ["a text without a citation", { lines: ["28 And we know, says The Test Bible"] }, "wrong_book"],
+    ["no text", { answers: { read: [{ outcome: "not_done", detail: "Logos shows no text to export for this place" }] } }, "not_read"],
+  ])("returns nothing from %s, and still tidies up", async (_what, change, expected) => {
+    const { reader, steps } = fakeLogos(change);
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe(expected);
+    expect(steps.at(-1)).toBe(`close ${TABS}`);
+  });
+  it("says so when it could not tidy up, and still closes what it can", async () => {
+    const { reader, steps } = fakeLogos({ newTab: false, answers: { back: [{ outcome: "not_done", detail: "the Logos window does not take keys" }] } });
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    expect(steps.at(-1)).toBe(`close ${TABS}`);
+  });
+  it("names the place that opened instead", async () => {
+    const { reader } = fakeLogos({ place: "Romans 8:1" });
+    await expect(reader.read("LLS:TEST", PASSAGE)).rejects.toThrow("opened at “Romans 8:1”");
+  });
+  it("never repeats what another panel showed", async () => {
+    const { reader } = fakeLogos({ place: "My private title", confirmed: false, lines: ["private"] });
+    await expect(reader.read("LLS:TEST", PASSAGE)).rejects.toThrow(/^(?!.*private).*$/);
+  });
+  it("touches nothing for a book that is not in the library", async () => {
+    const { reader, steps } = fakeLogos();
+    expect(await code(async () => reader.read("LLS:OTHER", PASSAGE))).toBe("unknown_book");
+    expect(steps).toEqual([]);
+  });
+});
+
+describe("the owner comes first", () => {
+  it("waits until the owner leaves Logos", async () => {
+    const { reader, steps } = fakeLogos({ answers: { open: [IN_USE, IN_USE] } });
+    await reader.read("LLS:TEST", PASSAGE);
+    expect(steps.slice(0, 4)).toEqual(["open", "open", "open", "read"]);
+  });
+  it("gives up when they stay", async () => {
+    const { reader, steps } = fakeLogos({ answers: { open: Array(100).fill(IN_USE) } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
+    expect(new Set(steps)).toEqual(new Set(["open"]));
+  });
+  it("stops when they come to Logos during a read, and tidies up before the next one", async () => {
+    const { reader, steps } = fakeLogos({ answers: { read: [IN_USE], tab: [IN_USE] } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
+    expect(steps).toEqual(["open", "read", "tab"]);
+    await reader.read("LLS:TEST", PASSAGE);
+    expect(steps.slice(3)).toEqual(["tab", `close ${TABS}`, "open", "read", "tab", `close ${TABS}`]);
+  });
+});
+
+describe("the lock shared with changes to notes", () => {
+  it("is held during a read and free afterwards", async () => {
+    const { reader } = fakeLogos();
+    await reader.read("LLS:TEST", PASSAGE);
+    for (const name of [READING_LOCK, "writer.lock"]) {
+      const release = await acquireLock(dir, 0, name);
+      expect(release).not.toBeNull();
+      await release!();
+    }
+  });
+  it("lets a change wait for a read, but not for another change", async () => {
+    const reading = await acquireLock(dir, 0, READING_LOCK), lock = await acquireLock(dir);
+    const change = acquireForChange(dir);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await lock!();
+    await reading!();
+    const held = await change;
+    expect(held).not.toBeNull();
+    expect(await acquireForChange(dir)).toBeNull();
+    await held!();
+  });
+});
+
+describe("the helper that reads", () => {
+  it("has no way to move the pointer, or to use the clipboard, a file or the front app", () => {
+    const own = READER_SOURCE.slice(READER_SOURCE.indexOf("// ---- Reading a book ----")).replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+    expect(own.length).toBeGreaterThan(1000);
+    expect(own).not.toMatch(/mouseMoved|click\(|post\(\.|cghidEventTap|NSPasteboard|\.activate\(|tellActive|write\(to|AXFrontmost/i);
+    // Its only click goes to an empty spot, and to Logos alone.
+    expect(own.match(/send\(.*/g)).toEqual(["send(.leftMouseDown, spot, to: window); pause(0.03)", "send(.leftMouseUp, spot, to: window)"]);
+    expect(own).toContain("configuration.activates = false");
+  });
+  // Every request here is turned away before the helper does anything in Logos.
+  it.runIf(canBuild)("compiles, and refuses what it does not know", async () => {
+    const binary = await buildSwift("reader", READER_SOURCE, [], dir);
+    const ask = (input: object) => JSON.parse(execFileSync(binary, { input: JSON.stringify(input), encoding: "utf8" })).outcome;
+    for (const request of [{}, { command: "open" }, { command: "read", mode: "foreground" }, { command: "print", mode: "background" }, { command: "open", mode: "background", link: "logos4:Search;q=x" }]) {
+      expect(["not_done", "in_use"]).toContain(ask(request));
+    }
+  }, 60_000);
+});
