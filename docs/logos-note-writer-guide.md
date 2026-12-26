@@ -15,9 +15,12 @@ day.
 
 Only a client you register it with, on this Mac. The steps register it with
 Claude Code for this one worktree. It is a separate server from the read-only Logos
-MCP, has no network access, and is not part of the npm package, the Claude
-desktop extension or the ChatGPT connection. Do not add it to a remote
-connector.
+MCP, has no network access, and is not part of the npm package or the Claude
+desktop extension.
+
+ChatGPT cannot use it. The personal and Business connections both reach the
+read-only provider, which offers three read-only tools and runs from a separate
+copy without the writer. Do not add the writer to a remote connector.
 
 ## Turn it on
 
@@ -52,7 +55,10 @@ that runs Claude Code. Run everything from `logos-mcp-server`.
 
    In bypass permissions mode it does not ask, for the server or for each call,
    and `claude mcp get` may still say "Pending approval". The dialog on the Mac
-   is then the only approval, and it always appears.
+   is then the only approval. The mode cannot turn it off: the writer shows it
+   itself and has no setting to skip it. But that mode also lets Claude run any
+   command as you, which could change the writer's settings or operate the
+   screen. A session that asks before running commands is safer for writing notes.
 
 `npm run build` and removing `dist` affect the running tool, because it runs from
 `dist/writer`. After a change to the code, build again.
@@ -62,7 +68,8 @@ to the next request. Two active notebooks with the same title are refused.
 
 ## Approve a note
 
-1. Ask Claude for a note, naming the notebook and the verse.
+1. Ask Claude for a note, naming the notebook and the verse. For example: Create
+   a note on Romans 8:28 in MCP Gate B 2026-12-26: “God’s love holds.”
 2. The tool waits until Logos has been quiet for 90 seconds, for at most two
    minutes. Then a dialog shows the notebook, the verse and the exact text.
 3. Click **Create note** within 60 seconds. Cancel, Return or no answer means no
@@ -87,8 +94,9 @@ to the next request. Two active notebooks with the same title are refused.
 
 Refused before the dialog, and never changed for you:
 
-- Straight quotes and apostrophes, which Logos rewrites. Claude is told to use
-  the curly ones, and you see them in the dialog.
+- Straight quotes and apostrophes, which Logos rewrites: `God's` is refused and
+  `God’s` is accepted. If you type a straight one, Claude is told to send the
+  curly one, and you see it in the dialog.
 - Bible references inside the text, such as `John 3:16` or `Romans 8`, which
   Logos turns into links. The note's own verse is its anchor.
 - Everything else, including dashes, brackets, semicolons, Greek and Hebrew.
