@@ -106,9 +106,13 @@ let app = AXUIElementCreateApplication(logos.processIdentifier)
 AXUIElementSetMessagingTimeout(app, 3)
 func inFront() -> Bool { attribute(app, "AXFrontmost") as? Bool ?? false }
 if command == "activate" {
-  _ = logos.activate()
-  if wait(4, { inFront() ? true : nil }) == nil { _ = AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue) }
-  if wait(2, { inFront() ? true : nil }) == nil { fail("Logos did not come to the front") }
+  // After a long rest Logos can need a while to answer. Asking again is harmless.
+  for _ in 0..<4 where !inFront() {
+    _ = logos.activate()
+    if wait(3, { inFront() ? true : nil }) == nil { _ = AXUIElementSetAttributeValue(app, "AXFrontmost" as CFString, kCFBooleanTrue) }
+    _ = wait(1, { inFront() ? true : nil })
+  }
+  if !inFront() { fail("Logos did not come to the front") }
   answer(["outcome": "done", "detail": ""])
 }
 func requireFront() { if !inFront() { fail("another app came to the front") } }
