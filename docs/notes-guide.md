@@ -17,10 +17,10 @@ They are separate programs, so clients that use the study server are not affecte
 You need Logos 56 for Mac, Node.js 24 or 26, Xcode's command line tools
 (`xcode-select --install`), and one existing notebook in Logos.
 
-1. Install the package from the [release](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/tag/v1.3.0):
+1. Install the package from the [release](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/tag/v1.4.0):
 
    ```bash
-   npm install --global https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/download/v1.3.0/logos-mcp-server-1.3.0.tgz
+   npm install --global https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/download/v1.4.0/logos-mcp-server-1.4.0.tgz
    ```
 
    npm may say that it skipped an install script. That is fine: the tools then use
@@ -98,10 +98,48 @@ Then:
 2. Click the right-hand button to approve (**Make this change**, **Make 5 changes**
    or **Move to trash**), or **Cancel** to its left. Return also means Cancel. The
    window closes by itself after 15 minutes, and that counts as no.
-3. Logos comes to the front. **Take your hand off the mouse and keyboard at once**,
-   until your own app returns. If the mouse moves, the tool stops and says so. A note takes 15 to 25 seconds, anything else about 8.
+3. Go on with your work in any other app. The changes are made in the Logos window
+   behind it. Your mouse, keyboard, clipboard and front app stay yours. A short note
+   takes 10 to 20 seconds, anything else about 8, and a long text about 5 seconds
+   more for every 1,000 characters.
 
 Each change is checked in Logos's database before the next one starts.
+
+### While changes are made
+
+- **Leave the Logos window open**, on the desktop you are using, and the Mac
+  unlocked. It can be behind other windows. If it is hidden or minimized, it comes
+  back by itself.
+- Logos can move to just behind the window you are working in, and so cover other
+  windows that you had in view.
+- **If you use Logos, the changes wait.** They go on when you switch to another
+  app. After 10 minutes the request stops, and sending it again continues it.
+- **Try not to click in Logos while a long text is being typed.** Typing stops at
+  once, so nothing ends up in the wrong place. But the note is then half written, and
+  you have to [settle it](#when-something-goes-wrong) before anything else can change.
+- You may see panels open and close in Logos.
+
+If something cannot be done in the background, the request stops and says why. It
+never takes over your screen instead.
+
+### Working in the foreground
+
+Until 1.4.0, Logos came to the front and used your mouse, keyboard and clipboard.
+That way is still there, for when the background does not work on your Mac:
+
+```bash
+logos-notes work foreground
+```
+
+Then take your hand off the mouse and keyboard as soon as you approve, until your
+own app returns. If the mouse moves, the tool stops and says so. To go back:
+
+```bash
+logos-notes work background
+```
+
+Only you can choose this, on your Mac. An assistant cannot. `logos-notes status`
+shows which one is on.
 
 ### What a note can contain
 
@@ -198,7 +236,8 @@ To settle an unclear change:
 |---|---|
 | `version_not_checked` | See [After a Logos update](#after-a-logos-update) |
 | `no_accessibility` | Allow the app under Accessibility, then restart it |
-| `not_done` | Close extra Notes panels in Logos, leave the Mac alone, and try again. If it stopped because the mouse moved, a menu can still be open in Logos. The next request then also stops, with "the menu has no New note", and closes it. Ask once more |
+| `not_done` | Make sure the Logos window is open on the desktop in use, close extra Notes panels, and try again. In the foreground, a menu can still be open in Logos after the mouse moved. The next request then also stops, with "the menu has no New note", and closes it. Ask once more |
+| `logos_in_use` | Logos stayed in front. Switch to another app and send the same request again |
 | `sync_pending` | Logos is still receiving notes. Wait a minute |
 | `changed_since_approval` | Something was edited while the window was open. Ask again |
 | `paused` | Three requests from ChatGPT in a row were refused, cancelled or not answered. It must wait 15 minutes |
@@ -255,7 +294,7 @@ To remove the programs as well:
 npm uninstall --global logos-mcp-server
 ```
 
-Notes made with 1.3.0 are ordinary Logos notes and stay. Keep the folder with your
+Notes made with this tool are ordinary Logos notes and stay. Keep the folder with your
 settings and journal if you may install it again: the journal is how a repeated
 request knows what it already did.
 
@@ -265,6 +304,10 @@ Install the newer package in the same way, and start a new session in your clien
 If you use ChatGPT, run `logos-notes chatgpt install` again. Your settings and
 secrets stay. macOS may ask you to allow `Logos Notes` under Accessibility again.
 
+From 1.4.0 changes are made in the background, without any setting. To go back to
+1.3.0, first run `logos-notes work background` if you had chosen the foreground:
+1.3.0 does not accept a settings file that says so. Then install the 1.3.0 package.
+
 If you used the create-only prototype, remove its registration
 (`claude mcp remove logos-note-writer`). Its settings keep working, and allow only
 creating notes until you run `logos-notes changes`.
@@ -272,7 +315,12 @@ creating notes until you run `logos-notes changes`.
 ## Limits
 
 - macOS only, with one Logos account and one Logos window.
-- Someone must be at the Mac, and cannot use it while changes are made.
+- Someone must be at the Mac to approve. They can keep using it, except for Logos.
+- The Logos window must be open on the desktop in use. Other desktops, full-screen
+  apps and a locked Mac were not tested.
+- Working in the background relies on a macOS function that Apple does not document.
+  A macOS update can end it. The tool then stops and says so, and the foreground
+  remains.
 - The tool uses Logos's own buttons. An update to Logos can move them. It then
   stops rather than guesses, and only runs on versions you accepted.
 - Highlights and clippings can be read but not changed. Notes outside a notebook

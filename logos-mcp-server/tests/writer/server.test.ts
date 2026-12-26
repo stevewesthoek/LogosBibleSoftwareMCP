@@ -66,6 +66,15 @@ describe("the notes server", () => {
     expect(odd.isError).toBe(true);
     expect(logos.approvals).toEqual([]);
   });
+  it("reports a result only when the next request can be made", async () => {
+    const requests = new ChangeRequests(logos.deps());
+    // The end of a run, after its result is written, takes a moment.
+    logos.settings.foreground = true;
+    logos.restoreFront = () => new Promise((done) => setTimeout(done, 200));
+    const add = (text: string) => requests.submit({ operations: [{ change: "create_note", notebook: "Study", text }], source: "t", remote: false });
+    expect((await requests.wait(await add("One"), 60_000)).state).toBe("finished");
+    expect((await requests.wait(await add("Two"), 60_000)).state).toBe("finished");
+  });
   it("cancels a request that still waits for the owner", async () => {
     const requests = new ChangeRequests({ ...logos.deps(), approve: (_r, signal) => new Promise((done) => signal.addEventListener("abort", () => done("declined"))) });
     const requestId = await requests.submit({ operations: [{ change: "delete_note", noteId: OLD_NOTE }], source: "t", remote: false });
@@ -212,6 +221,20 @@ describe("the owner's command", () => {
     await run("status");
     expect(lines.join("\n")).toMatch(/Needs you: The earlier version/);
     expect(await run("review")).toBe(1);
+  });
+  it("works in the background unless the owner chooses otherwise, and leaves no trace of the default", async () => {
+    await run("status");
+    expect(lines.join("\n")).toMatch(/Works in: +the background/);
+    await run("logos-version");
+    await run("on");
+    expect(await run("work", "foreground")).toBe(0);
+    expect(loadSettings(logos.dir).foreground).toBe(true);
+    expect(lines.join("\n")).toMatch(/Works in: +the foreground\. Logos takes over/);
+    expect(await run("work", "background")).toBe(0);
+    // Version 1.3.0 refuses a settings file with a field it does not know.
+    expect(readFileSync(join(logos.dir, "settings.json"), "utf8")).not.toContain("foreground");
+    expect(await run("work", "sideways")).toBe(2);
+    expect(await run("work")).toBe(2);
   });
   it("refuses settings that others can change", async () => {
     await run("logos-version");

@@ -18,6 +18,7 @@ const SettingsSchema = z.strictObject({
   changes: z.array(z.enum(PERMISSIONS)).default(["create"]),
   logosVersions: z.array(z.string().min(1)),
   remote: z.boolean().default(false),
+  foreground: z.literal(true).optional(),
 });
 
 export const settingsPath = (dir: string) => join(dir, "settings.json");

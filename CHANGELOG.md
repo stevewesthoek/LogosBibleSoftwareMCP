@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.4.0 - 2026-12-26
+
+You can keep using your Mac while an AI assistant changes your Logos notes.
+
+### Changed
+
+- **Changes are made in the background.** Logos stays behind the app you work in.
+  Your mouse, keyboard and clipboard are not used. This holds for every change:
+  creating, renaming and trashing notebooks, creating, replacing, moving and trashing
+  notes, and batches.
+- While you use Logos yourself, changes wait, and go on when you switch to another
+  app.
+- The approval window says which way the changes will be made.
+
+### Added
+
+- `logos-notes work foreground` brings back the way of 1.3.0, and
+  `logos-notes work background` ends it. Nothing switches by itself: if the
+  background fails, the request stops.
+
+### Fixed
+
+- Replacing the text of a note longer than the Logos window was refused.
+- A long text no longer runs out of time.
+- `logos-notes chatgpt install` could fail while the endpoint was running, and leave it
+  stopped.
+- A request sent right after a finished one could be refused as `busy`.
+
+### Good to know
+
+- The Logos window must be open on the desktop you are using. It can move to just
+  behind the window you work in.
+- If you click in Logos while text is being typed, typing stops at once. The note is
+  then incomplete and needs your review.
+- The background relies on a macOS function that Apple does not document. See
+  [how it works](docs/design/2026-12-26-background-execution.md).
+- Tools, parameters, settings, approval and journal are unchanged. Restart your
+  client, and run `logos-notes chatgpt install` again if you use ChatGPT.
+
 ## 1.3.0 - 2026-12-26
 
 You can now let an AI assistant write complete Bible studies in Logos and organize

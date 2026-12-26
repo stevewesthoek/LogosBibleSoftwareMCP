@@ -11,6 +11,7 @@ Historical design docs for features that were planned and implemented in this re
 - [2026-10-15-logos54-pr2-study-data-plan.md](2026-10-15-logos54-pr2-study-data-plan.md) — TDD plan for PR 2: reading plans in `get_reading_progress`, three new study-data tools, `format: "json"` on read tools, stdio server test harness.
 - [2026-10-15-logos54-pr3-passage-resources-plan.md](2026-10-15-logos54-pr3-passage-resources-plan.md) — TDD plan for PR 3: `find_passage_resources` from catalog coverage, and history-confirmed `open_resource`.
 - The create-only prototype that came before 1.3.0 is no longer described here. Its [plan and test evidence](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/v1.3.0/docs/write-create-only-plan.md), [feasibility check](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/v1.3.0/docs/write-feasibility-preflight.md) and [design](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/blob/v1.3.0/docs/design/2026-12-26-create-only-note-tool-design.md) are kept under the `v1.3.0` tag.
+- [2026-12-26-background-execution.md](2026-12-26-background-execution.md) — How 1.4.0 changes notes without the mouse, keyboard or clipboard, what else was considered, and what was tested.
 - [2026-12-26-read-write-release-roadmap.md](2026-12-26-read-write-release-roadmap.md) — Goals, method and results of 1.3.0, which reads and changes notebooks and notes ([guide](../notes-guide.md)).
 
 *Previously located in `docs/plans/` and `logos-mcp-server/docs/plans/`; consolidated here on 2026-08-03.*

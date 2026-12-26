@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
 import { buildSwift } from "./swift-build.js";
-import { Stop, type AppStatus, type NotesUi, type StepReply } from "./types.js";
+import { Stop, type AppStatus, type Mode, type NotesUi, type StepReply } from "./types.js";
 
 /**
  * Drives the Notes tool of Logos through its own menus and buttons. One run
@@ -21,25 +21,30 @@ import ApplicationServices
 let bundleId = "com.logos.desktop.logos"
 var changed = false
 var cleanUp: () -> Void = {}
-let deadline = Date().addingTimeInterval(50)
+var deadline = Date().addingTimeInterval(50)
 
+var letGo: () -> Void = {}
 func answer(_ value: [String: Any]) -> Never {
+  letGo()
   let data = try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
   FileHandle.standardOutput.write(data + Data([10]))
   exit(0)
 }
 var problem: String?
+/** The owner is using Logos, so it is left alone. */
+var inUse = false
 func fail(_ detail: String) -> Never {
   // Cleaning up can fail as well. The first problem is the one to report.
   let first = problem == nil
   problem = problem ?? detail
   // After a possible change the screen stays as it is, for the owner to see.
   if first && !changed { cleanUp() }
-  answer(["outcome": changed ? "unknown" : "not_done", "detail": problem!])
+  answer(["outcome": changed ? "unknown" : inUse ? "in_use" : "not_done", "detail": problem!])
 }
 
 guard let input = try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: String],
       let command = input["command"] else { fail("the request could not be read") }
+deadline += Double(input["text"]?.utf16.count ?? 0) * 0.015
 func value(_ key: String) -> String {
   guard let v = input[key] else { fail("the request has no \(key)") }
   return v
@@ -104,8 +109,21 @@ guard AXIsProcessTrusted() else { fail("Accessibility access is missing") }
 let logos = running[0]
 let app = AXUIElementCreateApplication(logos.processIdentifier)
 AXUIElementSetMessagingTimeout(app, 3)
-func inFront() -> Bool { attribute(app, "AXFrontmost") as? Bool ?? false }
+guard let mode = input["mode"], ["background", "foreground"].contains(mode) else { fail("the request has no mode") }
+/** Leaves the owner's pointer, keyboard, clipboard and front app alone. */
+let background = mode == "background"
+func inFront() -> Bool {
+  if !background { return attribute(app, "AXFrontmost") as? Bool ?? false }
+  // Logos is told that it is active, so only macOS can say who really is. Both
+  // answers are asked for, because either can be missing or a moment old.
+  RunLoop.current.run(mode: .default, before: Date())
+  if NSWorkspace.shared.frontmostApplication?.processIdentifier == logos.processIdentifier { return true }
+  var focused: CFTypeRef?, pid: pid_t = 0
+  guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), "AXFocusedApplication" as CFString, &focused) == .success, let focused else { return false }
+  return AXUIElementGetPid(focused as! AXUIElement, &pid) == .success && pid == logos.processIdentifier
+}
 if command == "activate" {
+  if background { fail("Logos is not brought to the front in this mode") }
   // After a long rest Logos can need a while to answer. Asking again is harmless.
   for _ in 0..<4 where !inFront() {
     _ = logos.activate()
@@ -115,11 +133,19 @@ if command == "activate" {
   if !inFront() { fail("Logos did not come to the front") }
   answer(["outcome": "done", "detail": ""])
 }
-func requireFront() { if !inFront() { fail("another app came to the front") } }
+/** Whether Logos may be operated now: in front in one mode, and left alone by the owner in the other. */
+func mayAct() -> Bool { inFront() != background }
+func requireFront() {
+  if mayAct() { return }
+  // Once something may have changed, finishing is safer than stopping halfway. The database decides.
+  if background && changed { return }
+  inUse = background
+  fail(background ? "Logos is being used" : "another app came to the front")
+}
 requireFront()
 
 let pointerBefore = CGEvent(source: nil)?.location
-func restorePointer() { if let p = pointerBefore { CGWarpMouseCursorPosition(p) } }
+func restorePointer() { if !background, let p = pointerBefore { CGWarpMouseCursorPosition(p) } }
 func post(_ type: CGEventType, _ point: CGPoint) {
   guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { fail("the pointer could not be used") }
   if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
@@ -131,8 +157,71 @@ func reachable(_ point: CGPoint) -> Bool {
   guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success, let hit else { return false }
   return AXUIElementGetPid(hit, &owner) == .success && owner == logos.processIdentifier
 }
+typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
+/** Fills in where in its window an event happens. Without it, a window ignores an event sent to its app alone. */
+let setWindowLocation = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation").map { unsafeBitCast($0, to: SetWindowLocation.self) }
+/** The Logos window that handles a click here: an open menu, or else the main window. */
+func windowAt(_ point: CGPoint) -> (id: Int, frame: CGRect)? {
+  let main = frame(mainWindow())
+  let listed = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w -> (id: Int, frame: CGRect)? in
+    guard w[kCGWindowOwnerPID as String] as? pid_t == logos.processIdentifier, w[kCGWindowIsOnscreen as String] as? Bool == true,
+          let id = w[kCGWindowNumber as String] as? Int, let b = w[kCGWindowBounds as String], let f = CGRect(dictionaryRepresentation: b as! CFDictionary) else { return nil }
+    return (id, f)
+  }
+  let menus = windows().filter { string($0, "AXSubrole") != "AXStandardWindow" }.map(frame).filter { $0.width < 600 && $0.contains(point) }
+  return listed.first { menus.contains($0.frame) } ?? listed.first { $0.frame == main && main.contains(point) }
+}
+/** Sends a pointer event to Logos alone. The owner's pointer does not move. */
+func send(_ type: CGEventType, _ point: CGPoint, to window: (id: Int, frame: CGRect)) {
+  guard let setWindowLocation, let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { fail("this macOS does not support working in the background") }
+  // A window behind another app only accepts a click made with Command.
+  event.flags = .maskCommand
+  if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
+  address(event, point, to: window)
+}
+func address(_ event: CGEvent, _ point: CGPoint, to window: (id: Int, frame: CGRect)) {
+  for field in [CGEventField(rawValue: 51)!, .mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] { event.setIntegerValueField(field, value: Int64(window.id)) }
+  setWindowLocation?(event, CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
+  event.postToPid(logos.processIdentifier)
+}
+/**
+ * Tells Logos, and nobody else, that its window is the active one. Its panels
+ * only take the cursor and keys then. The front app and its keyboard stay the owner's.
+ */
+func tellActive(_ active: Bool) {
+  guard let window = windowAt(CGPoint(x: frame(mainWindow()).midX, y: frame(mainWindow()).minY + 5)) else { fail("the Logos window is not on the desktop in use. It can stay behind other windows") }
+  let event = NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.id, context: nil,
+                                 subtype: (active ? NSEvent.EventSubtype.applicationActivated : .applicationDeactivated).rawValue, data1: 0, data2: 0)
+  guard let sent = event?.cgEvent else { fail("this macOS does not support working in the background") }
+  sent.postToPid(logos.processIdentifier)
+  pause(0.2)
+  if !active { return }
+  keyWindow = window.id
+  // The first click only makes the window take keys, so it goes to the empty title bar.
+  let title = CGPoint(x: window.frame.midX, y: window.frame.minY + 8)
+  send(.leftMouseDown, title, to: window); pause(0.06)
+  send(.leftMouseUp, title, to: window); pause(0.3)
+}
+/** Sends a key to Logos alone. In the background it must name the window. */
+var keyWindow: Int?
+func deliver(_ event: CGEvent) {
+  if background, let keyWindow {
+    for field in [CGEventField(rawValue: 51)!, .mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] { event.setIntegerValueField(field, value: Int64(keyWindow)) }
+  }
+  event.postToPid(logos.processIdentifier)
+}
 func click(_ point: CGPoint, _ what: String, stillThere: () -> Bool = { true }, changes: Bool = false) {
   requireFront()
+  if background {
+    guard let window = windowAt(point) else { fail("\(what) is not in a visible Logos window") }
+    send(.mouseMoved, point, to: window); pause(0.15)
+    guard stillThere() else { fail("\(what) moved") }
+    requireFront()
+    if changes { changed = true }
+    send(.leftMouseDown, point, to: window); pause(0.06)
+    send(.leftMouseUp, point, to: window); pause(0.2)
+    return
+  }
   post(.mouseMoved, CGPoint(x: point.x - 5, y: point.y - 2)); pause(0.15)
   post(.mouseMoved, point); pause(0.3)
   guard stillThere() else { fail("\(what) moved") }
@@ -154,7 +243,7 @@ func press(_ key: CGKeyCode, changes: Bool = false) {
   for down in [true, false] {
     guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { fail("a key could not be pressed") }
     event.flags = []
-    event.postToPid(logos.processIdentifier)
+    deliver(event)
     pause(0.03)
   }
 }
@@ -166,7 +255,7 @@ func type(_ text: String) {
       guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { fail("a key could not be pressed") }
       event.flags = []
       event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
-      event.postToPid(logos.processIdentifier)
+      deliver(event)
     }
     pause(0.02)
   }
@@ -192,6 +281,63 @@ func isInside(_ e: AXUIElement, _ outer: AXUIElement) -> Bool {
     current = attribute(c, "AXParent").map { $0 as! AXUIElement }
   }
   return false
+}
+
+/** The pieces a line is typed in. Logos rewrites a quote or list mark that ends a piece, so pieces end between letters where they can. */
+func pieces(_ line: String) -> [String] {
+  var found: [String] = [], part = "", size = 0, safe: String.Index?
+  for character in line {
+    let units = String(character).utf16.count
+    if size + units > 16, !part.isEmpty {
+      let cut = safe ?? part.endIndex
+      found.append(String(part[..<cut]))
+      part = String(part[cut...])
+      size = part.utf16.count
+      safe = nil
+    }
+    if character.isLetter, part.last?.isLetter == true { safe = part.endIndex }
+    part.append(character)
+    size += units
+  }
+  return part.isEmpty ? found : found + [part]
+}
+/**
+ * Types text straight into Logos. The clipboard is not used. Every piece is
+ * sent only while the cursor is still where it should be and the owner is not
+ * in Logos, so nothing can end up in another note.
+ */
+func enterKeys(_ text: String, changes: Bool, at place: () -> Bool, until arrived: () -> Bool) -> Bool {
+  func check() {
+    if inFront() { fail("Logos was used while the text was being entered") }
+    if !place() { fail("the cursor moved while the text was being entered") }
+  }
+  func send(_ piece: String) {
+    let units = Array(piece.utf16)
+    for down in [true, false] {
+      guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { fail("a key could not be pressed") }
+      event.flags = []
+      event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+      deliver(event)
+    }
+    pause(0.012)
+  }
+  check()
+  if changes { changed = true }
+  for (index, line) in text.components(separatedBy: "\n").enumerated() {
+    if index > 0 { check(); press(36) }
+    for piece in pieces(line) {
+      check()
+      if piece.last!.isLetter { send(piece); continue }
+      // A letter after it keeps the last character as it is, and is taken away again.
+      send(piece + "x")
+      press(51)
+    }
+  }
+  return wait(15, { arrived() ? true : nil }) != nil
+}
+/** Puts text where the cursor is. */
+func enter(_ text: String, changes: Bool, at place: () -> Bool, until arrived: () -> Bool) -> Bool {
+  background ? enterKeys(text, changes: changes, at: place, until: arrived) : paste(text, changes: changes, until: arrived)
 }
 
 /** Pastes plain text, and gives the clipboard back afterwards. */
@@ -242,6 +388,8 @@ func activePanel() -> AXUIElement? {
   let found = windows().flatMap(inside).filter { role($0) == "AXGroup" && (string($0, "AXTitle") == "Notes Tool" || string($0, "AXDescription") == "Notes Tool") && !children($0).isEmpty }
   return found.count == 1 ? found[0] : nil
 }
+/** The panels that Logos does not describe now. */
+func panelAreas() -> [AXUIElement] { inside(mainWindow()).filter { role($0) == "AXTextArea" && frame($0).width > 100 } }
 func newNoteButtons() -> [AXUIElement] { inside(mainWindow()).filter { role($0) == "AXButton" && string($0, "AXDescription") == "New note" } }
 func closeButtons() -> [AXUIElement] { inside(mainWindow()).filter { role($0) == "AXButton" && frame($0).size == CGSize(width: 24, height: 16) } }
 /** Letters and digits only: how text is laid out on screen does not matter for recognising it. */
@@ -305,7 +453,7 @@ func editor() -> Editor? {
 var opened: AXUIElement?
 /** Closes the panel this run opened. A panel of the owner's stays open. */
 func closeOpened() {
-  guard let tab = opened, inFront() else { return }
+  guard let tab = opened, mayAct() else { return }
   _ = AXUIElementPerformAction(tab, kAXPressAction as CFString)
   opened = nil
 }
@@ -318,13 +466,13 @@ func open(notebook: (id: String, title: String), note: String? = nil) -> AXUIEle
   if let note { link += "EditNoteId=\(note);" }
   link += "IsSidebarExpanded=true;IsTrashExpanded=false;IsEditorFullSize=false;ShowFullAnchorText=true;Sort=placement;ViewMode=full"
   let configuration = NSWorkspace.OpenConfiguration()
-  configuration.activates = true
+  configuration.activates = !background
   configuration.addsToRecentItems = false
   guard let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link could not be made") }
   NSWorkspace.shared.open([url], withApplicationAt: bundle, configuration: configuration)
   cleanUp = {
     restorePointer()
-    guard inFront() else { return }
+    guard mayAct() else { return }
     press(53); pause(0.2); closeOpened()
   }
   func right() -> AXUIElement? {
@@ -337,8 +485,20 @@ func open(notebook: (id: String, title: String), note: String? = nil) -> AXUIEle
   }
   pause(0.5)
   _ = wait(2) { () -> Bool? in findOpened(); return opened != nil ? true : nil }
-  var panel = opened != nil ? wait(6, right) : nil
-  if opened == nil {
+  if background {
+    letGo = { letGo = {}; if !inFront() { tellActive(false) } }
+    tellActive(true)
+  }
+  var panel = opened != nil && !background ? wait(6, right) : nil
+  // In the background a panel can be given the focus without a click.
+  for _ in 0..<3 where background && panel == nil {
+    panel = wait(1, right)
+    for area in panelAreas() where panel == nil {
+      _ = AXUIElementSetAttributeValue(area, "AXFocused" as CFString, kCFBooleanTrue)
+      panel = wait(1, right)
+    }
+  }
+  if opened == nil && !background {
     // Logos showed the notebook in a panel that was already open. A click in
     // its empty header makes that the active one. Its description can be
     // frozen, and then it does not report that it took the focus either.
@@ -414,8 +574,16 @@ func notebookMenu(_ title: String, _ item: String) -> AXUIElement {
   for _ in 0..<40 where frame(button).maxY > trash || frame(button).minY < area.minY + 110 {
     requireFront()
     let down = frame(button).maxY > trash
-    post(.mouseMoved, CGPoint(x: frame(button).midX - 60, y: (area.minY + 110 + trash) / 2))
-    CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: down ? -80 : 80, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+    let over = CGPoint(x: frame(button).midX - 60, y: (area.minY + 110 + trash) / 2)
+    let turn = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: down ? -80 : 80, wheel2: 0, wheel3: 0)
+    if background {
+      guard let window = windowAt(over) else { fail("the notebook list is not in a visible Logos window") }
+      turn?.location = over
+      if let turn { address(turn, over, to: window) }
+    } else {
+      post(.mouseMoved, over)
+      turn?.post(tap: .cghidEventTap)
+    }
     pause(0.15)
     guard let again = more() else { fail("the notebook list changed") }
     button = again
@@ -440,7 +608,7 @@ func enterTitle(from current: String?, _ title: String) {
   choose("Select All")
   pause(0.2)
   // Leaving the field can also save what is in it.
-  guard paste(title, changes: true, until: { string(f, "AXValue") == title }), let now = focused(), CFEqual(now, f) else { fail("the title was not entered exactly") }
+  guard enter(title, changes: true, at: { focused().map { CFEqual($0, f) } ?? false }, until: { string(f, "AXValue") == title }), let now = focused(), CFEqual(now, f) else { fail("the title was not entered exactly") }
   press(36, changes: true)
   guard wait(4, { () -> Bool? in
     guard let panel = activePanel() else { return nil }
@@ -517,7 +685,7 @@ case "startNote":
   }
   // This menu closes with a click elsewhere, not with Escape.
   let earlier = cleanUp
-  cleanUp = { if inFront() { click(CGPoint(x: main.minX - 60, y: main.maxY + 25), "the Notes panel") }; earlier() }
+  cleanUp = { if mayAct() { click(CGPoint(x: main.minX - 60, y: main.maxY + 25), "the Notes panel") }; earlier() }
   guard let item else { fail("the menu has no New note") }
   let f = frame(item)
   click(CGPoint(x: f.minX + 20, y: f.midY), "New note", stillThere: { frame(item) == f }, changes: true)
@@ -565,17 +733,21 @@ case "enterText":
   let text = value("text"), current = value("current")
   let (_, body) = openNote()
   func hasCursor() -> Bool { focused().map { isInside($0, body) } ?? false }
-  if wait(1.5, { hasCursor() ? true : nil }) == nil {
-    let f = frame(body)
-    click(CGPoint(x: f.minX + 30, y: f.minY + 9), "the note's text")
+  // In the background a cursor can be shown before Logos takes keys. A click settles it.
+  if background || wait(1.5, { hasCursor() ? true : nil }) == nil {
+    let f = frame(body), shown = f.intersection(activePanel().map(frame) ?? .null)
+    guard !shown.isNull, shown.height > 0 else { fail("the note's text is not visible") }
+    // The start of a long note can be scrolled away. Then the margin is clicked, where no link can be.
+    let start = CGPoint(x: f.minX + 30, y: f.minY + 9)
+    click(shown.contains(start) ? start : CGPoint(x: f.minX + 3, y: shown.midY), "the note's text")
   }
-  guard hasCursor() else { fail("the note's text did not take the cursor") }
+  guard wait(1.5, { hasCursor() ? true : nil }) != nil else { fail("the note's text did not take the cursor") }
   if !current.isEmpty { choose("Select All"); pause(0.3) }
   guard hasCursor() else { fail("the cursor left the note") }
   // With the same letters as before, only the punctuation shows that the new
   // text is there. Until then the clipboard must not be given back.
   let sameLetters = !current.isEmpty && letters(text) == letters(current)
-  guard paste(text, changes: true, until: { editor().flatMap { e in e.body.map { sameLetters ? e.showsExactly(text, in: $0) : e.shows(text, in: $0) } } ?? false }) else { fail("Logos did not show the new text") }
+  guard enter(text, changes: true, at: hasCursor, until: { editor().flatMap { e in e.body.map { sameLetters ? e.showsExactly(text, in: $0) : e.shows(text, in: $0) } } ?? false }) else { fail("Logos did not show the new text") }
   waitUntilSaved()
   finish()
 
@@ -615,6 +787,8 @@ default:
 const BINARY = "logos-notes-ui";
 const STATUS_TIMEOUT_MS = 20_000;
 const STEP_TIMEOUT_MS = 75_000;
+/** Text is typed in the background, so a long one needs longer. The helper allows itself the same. */
+const TYPING_MS_PER_CHARACTER = 15;
 
 /** How Logos writes a passage in its own fields. */
 export function shownReference(reference: string): string {
@@ -642,21 +816,25 @@ function run(binary: string, request: Record<string, string>, timeout: number): 
 /** Controls the Logos app on this Mac. */
 export function createUi(): NotesUi {
   const binary = () => buildSwift(BINARY, HELPER_SOURCE);
+  let mode: Mode = "background";
   let panel = "";
   const step = async (command: string, request: Record<string, string>): Promise<StepReply> => {
     const path = await binary();
     try {
-      const { outcome, detail, ...more } = await run(path, { ...request, command }, STEP_TIMEOUT_MS);
+      const { outcome, detail, ...more } = await run(path, { ...request, command, mode }, STEP_TIMEOUT_MS + (request.text?.length ?? 0) * TYPING_MS_PER_CHARACTER);
       // A step that worked in the panel an earlier one opened leaves that one to be closed.
       if (more.panel) panel = String(more.panel);
-      if (outcome === "done" || outcome === "not_done") return { outcome, detail: String(detail) };
+      if (outcome === "done" || outcome === "not_done" || outcome === "in_use") return { outcome, detail: String(detail) };
       return { outcome: "unknown", detail: String(detail) };
     } catch (error) {
       return { outcome: "unknown", detail: error instanceof Error ? error.message : String(error) };
     }
   };
   return {
-    prepare: async () => void (await binary()),
+    prepare: async (wanted) => {
+      mode = wanted;
+      await binary();
+    },
     status: async () => (await run(await binary(), { command: "status" }, STATUS_TIMEOUT_MS)) as unknown as AppStatus,
     activate: async () => {
       const { outcome, detail } = await step("activate", {});
@@ -664,7 +842,8 @@ export function createUi(): NotesUi {
     },
     restoreFront: async (bundleId) => void (await step("restore", { bundleId })),
     tidy: async () => {
-      if (panel) await step("close", { panel });
+      // While the owner is in Logos it stays open, and is tried again after the next change.
+      if (panel && (await step("close", { panel })).outcome === "in_use") return;
       panel = "";
     },
     createNotebook: ({ title, beside }) => step("createNotebook", { title, notebookId: beside.id, notebook: beside.title }),

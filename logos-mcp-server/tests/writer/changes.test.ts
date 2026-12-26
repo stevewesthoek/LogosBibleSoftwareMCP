@@ -3,7 +3,7 @@ import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireLock } from "../../src/writer/journal.js";
 import { checkAnchor, type Operation } from "../../src/writer/operations.js";
-import { Stop } from "../../src/writer/types.js";
+import { LOGOS_APP, Stop } from "../../src/writer/types.js";
 import { FakeLogos, HIGHLIGHT, id, OLD_NOTE, richText, SERMON_NOTE, SERMONS, STUDY } from "./fake-logos.js";
 
 let logos: FakeLogos;
@@ -26,7 +26,6 @@ describe("each change", () => {
     expect(r).toMatchObject({ state: "finished", changes: [{ result: "done", anchor: "Romans 8:28" }] });
     expect(logos.row(r.changes[0].noteId!)).toMatchObject({ ContentRichText: richText(TEXT), NotebookExternalId: STUDY });
     expect(logos.steps).toEqual(["startNote:Study/Romans 8:28", `enterText:=>${TEXT}`]);
-    expect(logos.calls.at(-1)).toBe("restoreFront:com.example.editor");
   });
   it("creates an unanchored note", async () => {
     const r = await logos.run([{ change: "create_note", notebook: STUDY, text: "Free" }]);
@@ -49,6 +48,74 @@ describe("each change", () => {
     expect(await refusal([{ change: "update_note", noteId: SERMON_NOTE, text: "x" }])).toBe("note_in_trash");
     expect(await logos.run([{ change: "delete_note", noteId: SERMON_NOTE }])).toMatchObject({ changes: [{ result: "already_done" }] });
     expect(logos.row(OLD_NOTE).IsTrashed).toBe(0);
+  });
+});
+
+describe("where the changes are made", () => {
+  const front = (bundleId: string) => { logos.app = { ...logos.app, frontApp: bundleId }; };
+  const waiting = () => logos.journal.records().at(-1)!.message?.startsWith("Waiting, because Logos is in front.");
+
+  it("is the background, where no app is brought to the front", async () => {
+    expect((await logos.run(study)).state).toBe("finished");
+    expect(logos.mode).toBe("background");
+    expect(logos.calls.filter((c) => /^(activate|restoreFront)/.test(c))).toEqual([]);
+    expect(logos.approvals[0].note).toMatch(/keep working in other apps/);
+  });
+  it("is the foreground only when the owner chose it, and gives the screen back", async () => {
+    logos.settings.foreground = true;
+    expect((await logos.run([create])).state).toBe("finished");
+    expect(logos.mode).toBe("foreground");
+    expect(logos.calls).toContain("activate");
+    expect(logos.calls.at(-1)).toBe("restoreFront:com.example.editor");
+    expect(logos.approvals[0].note).toMatch(/Do not use the mouse or keyboard/);
+  });
+  it("never turns into the foreground when the background fails", async () => {
+    logos.replies.startNote = { outcome: "not_done", detail: "no panel" };
+    expect(await logos.run([create])).toMatchObject({ state: "refused", reason: "not_done" });
+    expect(logos.calls.filter((c) => /^(activate|restoreFront)/.test(c))).toEqual([]);
+    expect(logos.steps).toHaveLength(1);
+  });
+  it("waits while the owner is in Logos, and says so", async () => {
+    front(LOGOS_APP);
+    let said = false, sleeps = 0;
+    logos.onSleep = () => { said ||= waiting() === true && logos.steps.length === 0; if (++sleeps === 30) front("com.example.editor"); };
+    expect((await logos.run([create])).state).toBe("finished");
+    expect(said).toBe(true);
+  });
+  it("gives up when the owner stays in Logos, and continues when asked again", async () => {
+    logos.after.createNotebook = () => front(LOGOS_APP);
+    expect(await logos.run(study)).toMatchObject({ state: "stopped", reason: "logos_in_use" });
+    expect(logos.steps).toEqual(["createNotebook:Gifts"]);
+    front("com.example.editor");
+    expect((await logos.run(study)).state).toBe("finished");
+    expect(logos.count("Notes")).toBe(6);
+  });
+  it("can be cancelled while it waits", async () => {
+    front(LOGOS_APP);
+    logos.onSleep = () => logos.cancel.abort();
+    expect(await logos.run([create])).toMatchObject({ state: "refused", reason: "cancelled" });
+  });
+  it("starts a change over when the owner stepped in before it began", async () => {
+    logos.interruptions = 2;
+    expect(await logos.run([create])).toMatchObject({ state: "finished", changes: [{ result: "done" }] });
+    expect(logos.count("Notes")).toBe(4);
+  });
+  it("checks the target again before it starts over", async () => {
+    logos.interruptions = 1;
+    logos.before.enterText = () => { logos.db.prepare("UPDATE Notes SET ContentRichText = ? WHERE ExternalId = ?").run(richText("Mine"), OLD_NOTE); };
+    expect(await logos.run([{ change: "update_note", noteId: OLD_NOTE, text: "New" }])).toMatchObject({ state: "refused", reason: "changed_since_approval" });
+    expect(logos.row(OLD_NOTE).ContentRichText).toBe(richText("Mine"));
+  });
+  it("finishes a note it already started instead of making a second one", async () => {
+    logos.after.startNote = () => { logos.interruptions = 2; };
+    expect((await logos.run([create])).state).toBe("finished");
+    expect(logos.steps.map((s) => s.split(":")[0])).toEqual(["startNote", "enterText", "enterText", "enterText"]);
+    expect(logos.count("Notes")).toBe(4);
+  });
+  it("does not try forever", async () => {
+    logos.interruptions = Infinity;
+    expect(await logos.run([create])).toMatchObject({ state: "refused", reason: "logos_in_use" });
+    expect(logos.count("Notes")).toBe(3);
   });
 });
 

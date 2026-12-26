@@ -21,6 +21,8 @@ export const USAGE = `logos-notes: choose what AI assistants may change in your 
   notebooks add "TITLE"       allow changes in one notebook
   notebooks remove "TITLE"    stop allowing it
   changes KIND...             allow only these kinds: ${PERMISSIONS.join(", ")}
+  work background             make changes while you go on in other apps (the default)
+  work foreground             let Logos take over the screen, mouse and keyboard instead
   logos-version               accept the Logos version that is running now
   review                      show what an unclear change left behind
   review confirm              open a window to mark it as reviewed
@@ -97,6 +99,10 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
       if (!rest.length || rest.some((k) => !(PERMISSIONS as readonly string[]).includes(k))) return usage();
       return save({ changes: PERMISSIONS.filter((k) => rest.includes(k)) as Permission[] });
     }
+    case "work": {
+      if (rest.length !== 1 || (rest[0] !== "background" && rest[0] !== "foreground")) return usage();
+      return save({ foreground: rest[0] === "foreground" ? true : undefined });
+    }
     case "logos-version": {
       if (rest.length) return usage();
       const app = await deps.status();
@@ -172,6 +178,7 @@ function show(s: WriterSettings, { dir, print }: CliDeps): void {
   print(`Changes:         ${s.enabled ? "ON" : "off"}`);
   print(`Notebooks:       ${s.notebooks === "all" ? "all" : s.notebooks.map((n) => `"${n}"`).join(", ") || "none"}, and any created through this tool`);
   print(`Kinds of change: ${s.changes.join(", ") || "none"}`);
+  print(`Works in:        ${s.foreground ? "the foreground. Logos takes over the screen, mouse and keyboard" : "the background"}`);
   print(`Logos version:   ${s.logosVersions.join(", ") || "none accepted"}`);
   print(`ChatGPT:         ${s.remote ? "ON" : "off"}; connections: ${grantedConnections(dir).join(", ") || "none"}`);
 }
@@ -181,7 +188,7 @@ if (isProgram(import.meta.url)) {
   const deps: CliDeps = {
     dir: writerDir(), databases: findNotesDatabases, print: console.log,
     status: async () => {
-      await ui.prepare();
+      await ui.prepare("background");
       return ui.status();
     },
     install: async () => {

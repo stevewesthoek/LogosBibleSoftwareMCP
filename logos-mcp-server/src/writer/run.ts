@@ -5,7 +5,7 @@ import { acquireLock, Journal, requireOldJournalSettled, type ChangeSummary, typ
 import { compareAll, hasAnchor, NotesDatabase, type Fingerprints, type NoteRow } from "./notes-snapshot.js";
 import { hashText, permissionFor, type Operation } from "./operations.js";
 import { planChanges, type PlannedChange, type PlannedNotebook } from "./plan.js";
-import { Stop, type AppStatus, type NotebookTarget, type NotesUi, type StepReply, type WriterSettings } from "./types.js";
+import { LOGOS_APP, Stop, type AppStatus, type Mode, type NotebookTarget, type NotesUi, type StepReply, type WriterSettings } from "./types.js";
 
 export interface RunDeps {
   dir: string;
@@ -31,6 +31,10 @@ export interface ChangeRequest {
 const RECEIVING_WAIT_MS = 60_000;
 const SAVE_WAIT_MS = 15_000;
 const POLL_MS = 250;
+/** How long a request waits while the owner is using Logos. */
+const IN_USE_WAIT_MS = 10 * 60_000;
+/** How often one request goes back to waiting after the owner stepped in. */
+const MAX_INTERRUPTIONS = 20;
 /** A late autosave or autocorrection would show up within this time. */
 const SETTLE_MS = 1_000;
 
@@ -105,7 +109,8 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
     if (open) throw new Stop("review_required", `Request ${open.id} has an unclear result. The owner must review it before any new change.`);
 
     const context = (): Parameters<typeof planChanges>[1] => ({ db, settings: loadAllowed(request, deps), ownNotebooks: journal.ownNotebooks(), earlier: journal.earlier(requestHash(request)) });
-    await ui.prepare();
+    const mode: Mode = loadAllowed(request, deps).foreground ? "foreground" : "background";
+    await ui.prepare(mode);
     const { app, path } = await requireLogos(loadAllowed(request, deps), deps);
     const db = new NotesDatabase(path);
     const plan = planChanges(request.operations, context());
@@ -123,7 +128,7 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
         return loadAllowed(request, deps);
       };
       if (plan.some((c) => !c.alreadyDone)) {
-        const answer = await deps.approve(describePlan(plan, request.source), signal);
+        const answer = await deps.approve(describePlan(plan, request.source, mode), signal);
         requireWanted();
         if (answer !== "approved") throw new Stop(answer, answer === "expired" ? "The owner did not answer in time." : "The owner did not approve the request.");
         const receivedBy = deps.now() + RECEIVING_WAIT_MS;
@@ -134,17 +139,34 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
         }
         requireUnchanged(plan, planChanges(request.operations, context()));
         // Named before the changes, so the owner gets their app back afterwards.
-        previousApp = (await ui.status()).frontApp || app.frontApp;
+        if (mode === "foreground") previousApp = (await ui.status()).frontApp || app.frontApp;
       }
       journal.append({ id, state: "running" });
 
+      let interruptions = 0;
+      /** Waits while the owner is using Logos, so neither gets in the other's way. */
+      const ownerAway = async (interrupted = false) => {
+        if (interrupted && ++interruptions > MAX_INTERRUPTIONS) throw new Stop("logos_in_use", "Logos was used too often during the changes. Submit the request again when Logos is not needed.");
+        const until = deps.now() + IN_USE_WAIT_MS;
+        let waited = false;
+        while ((await ui.status()).frontApp === LOGOS_APP) {
+          requireWanted();
+          if (deps.now() >= until) throw new Stop("logos_in_use", "Logos stayed in front, so the changes could not be made in the background. Switch to another app and submit the request again.");
+          if (!waited) journal.append({ id, state: "running", message: "Waiting, because Logos is in front. The changes go on when the owner switches to another app." });
+          waited = true;
+          await deps.sleep(POLL_MS * 4);
+        }
+        if (waited) journal.append({ id, state: "running", message: "The changes are being made." });
+      };
       const created = new Map<string, NotebookTarget>();
       const target = (n: PlannedNotebook): NotebookTarget => {
         const found = n.id ? { id: n.id, title: n.title } : created.get(n.title);
         if (!found) throw new Stop("internal_error", "The notebook this change needs was not created.");
         return found;
       };
-      for (const [index, change] of plan.entries()) {
+      const queue = [...plan.entries()];
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const [index, change] = next;
         if (change.alreadyDone) {
           step(index, "already_done", change.alreadyDone);
           continue;
@@ -152,13 +174,14 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
         if (!requireWanted().changes.includes(permissionFor(change.change))) throw new Stop("change_not_allowed", "The owner no longer allows this kind of change.");
         const now = await requireLogos(requireWanted(), deps);
         if (now.app.pid !== app.pid || now.path !== path) throw new Stop("logos_restarted", "Logos was restarted or changed account during the request.");
-        await ui.activate();
+        if (mode === "foreground") await ui.activate();
+        else await ownerAway();
         const before = db.fingerprints();
         requireTargetAsPlanned(change, target, db);
         journal.saveBaseline(id, before);
         requireWanted();
         step(index, "started");
-        const made_ = new OneChange(change, target, before, db, deps);
+        const made_ = new OneChange(change, target, before, db, deps, ownerAway);
         try {
           const result = await made_.run();
           if (change.change === "create_notebook") created.set(change.title!, { id: result.notebookId!, title: change.title! });
@@ -166,6 +189,13 @@ export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecord
           made++;
         } catch (error) {
           const code = error instanceof Stop ? error.code : "internal_error";
+          if (error instanceof InUse) {
+            // Nothing was changed yet. It starts over, with every check, once the owner has left Logos.
+            step(index, "not_done", { reason: code });
+            await ownerAway(true);
+            queue.unshift(next);
+            continue;
+          }
           step(index, made_.mayHaveChanged ? "unclear" : "not_done", { reason: code, ...(made_.noteId ? { noteId: made_.noteId } : {}) });
           if (made_.mayHaveChanged) throw new Unclear(code, error instanceof Error ? error.message : String(error));
           throw error;
@@ -202,6 +232,8 @@ function dropBaseline(journal: Journal, id: string): void {
 }
 
 class Unclear extends Stop {}
+/** The owner went to Logos before a change began. */
+class InUse extends Stop {}
 
 /** Compares a target with the approved plan right before its change. */
 function requireTargetAsPlanned(change: PlannedChange, target: (n: PlannedNotebook) => NotebookTarget, db: NotesDatabase): void {
@@ -241,6 +273,7 @@ class OneChange {
     private readonly before: Fingerprints,
     private readonly db: NotesDatabase,
     private readonly deps: RunDeps,
+    private readonly ownerAway: (interrupted?: boolean) => Promise<void>,
   ) {}
 
   private async act(step: () => Promise<StepReply>): Promise<void> {
@@ -248,6 +281,13 @@ class OneChange {
     this.mayHaveChanged = true;
     const reply = await step();
     if (reply.outcome === "done") return;
+    if (reply.outcome === "in_use") {
+      this.mayHaveChanged = earlier;
+      if (!earlier) throw new InUse("logos_in_use", "Logos was being used.");
+      // The note exists by now, so this change is finished rather than started over.
+      await this.ownerAway(true);
+      return this.act(step);
+    }
     if (reply.outcome === "not_done") {
       this.mayHaveChanged = earlier;
       throw new Stop("not_done", `Logos was not ready, so this change was not made: ${reply.detail}.`);

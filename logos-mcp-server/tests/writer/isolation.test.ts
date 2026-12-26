@@ -144,12 +144,16 @@ describe("the Logos interface", () => {
   it("names passages the way Logos shows them", () => {
     expect(["Psalms 23:1-6", "Jude 1:3", "3 John 1:4", "1 Corinthians 12:4-11", "Romans 8"].map(shownReference)).toEqual(["Psalm 23:1-6", "Jude 3", "3 John 4", "1 Corinthians 12:4-11", "Romans 8"]);
   });
-  // Every request here is turned away before the helper looks for Logos.
+  // Every request here is turned away before the helper does anything in Logos.
   it.runIf(canBuild)("compiles, and refuses what it does not know before touching anything", async () => {
     const binary = await buildSwift("logos-notes-ui", HELPER_SOURCE, [], home);
     const ask = (input: string) => JSON.parse(execFileSync(binary, { input, encoding: "utf8" })).outcome;
     expect(ask("not json")).toBe("not_done");
     expect(ask("{}")).toBe("not_done");
     expect(ask(JSON.stringify({ command: "status", extra: 1 }))).toBe("not_done");
+    // A step must say how it works, so nothing takes the screen by omission.
+    expect(ask(JSON.stringify({ command: "activate" }))).toBe("not_done");
+    expect(ask(JSON.stringify({ command: "activate", mode: "background" }))).toBe("not_done");
+    expect(ask(JSON.stringify({ command: "activate", mode: "either" }))).toBe("not_done");
   }, 60_000);
 });
