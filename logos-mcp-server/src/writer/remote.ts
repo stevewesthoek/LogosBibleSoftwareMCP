@@ -7,7 +7,7 @@ import { CONNECTIONS, identify } from "./remote-access.js";
 import { ChangeRequests } from "./requests.js";
 import { createNotesServer } from "./server.js";
 import { writerDir } from "./settings.js";
-import { systemDeps } from "./system.js";
+import { isProgram, systemDeps } from "./system.js";
 
 export const REMOTE_PORT = 3124;
 export const REMOTE_PATH = "/mcp";
@@ -22,7 +22,7 @@ export async function startRemote(dir: string, requests: ChangeRequests, port = 
   });
 }
 
-if (process.argv[1]?.endsWith("remote.js")) {
+if (isProgram(import.meta.url)) {
   if (process.platform !== "darwin") {
     console.error("Changing Logos notes works only on macOS.");
     process.exit(1);

@@ -133,7 +133,7 @@ describe("the ChatGPT endpoint", () => {
 
 describe("the owner's command", () => {
   const lines: string[] = [];
-  const deps = (): CliDeps => ({ dir: logos.dir, databases: () => logos.databases, status: () => logos.status(), print: (l) => void lines.push(l) });
+  const deps = (): CliDeps => ({ dir: logos.dir, databases: () => logos.databases, status: () => logos.status(), print: (l) => void lines.push(l), install: async () => "/x/Logos Notes.app", remove: async () => {} });
   const run = (...args: string[]) => { lines.length = 0; return runCli(args, deps()); };
 
   it("starts with everything off, and needs a Logos version first", async () => {
@@ -158,6 +158,16 @@ describe("the owner's command", () => {
     expect(readSettings(logos.dir)!.notebooks).toEqual([]);
     expect(await run("nonsense")).toBe(2);
     expect(lines).toEqual([USAGE]);
+  });
+  it("tells the owner how to connect a tunnel without showing the secret", async () => {
+    await run("logos-version");
+    expect(await run("chatgpt", "connect", "business")).toBe(0);
+    const secret = readFileSync(secretPath(logos.dir, "business"), "utf8").trim().slice(7);
+    expect(lines.join("\n")).toContain(`--mcp.extra-headers "Authorization: file:${secretPath(logos.dir, "business")}"`);
+    expect(lines.join("\n")).not.toContain(secret);
+    expect(await run("chatgpt", "connect", "stranger")).toBe(2);
+    await run("chatgpt", "disconnect", "business");
+    expect(existsSync(secretPath(logos.dir, "business"))).toBe(false);
   });
   it("shows an unclear change without note text, and records nothing without the owner's click", async () => {
     logos.after.startNote = () => { logos.replies.enterText = { outcome: "unknown", detail: "?" }; };

@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // The owner's command for turning changes on and off and choosing what is
 // allowed. The MCP servers offer none of this.
-import { pathToFileURL } from "url";
 import { acquireLock, Journal } from "./journal.js";
 import { findNotesDatabases, NotesDatabase } from "./notes-snapshot.js";
 import { PERMISSIONS, type Permission } from "./operations.js";
+import { endpointPlaces, removeEndpoint, startEndpoint, writeEndpoint } from "./endpoint.js";
 import { CONNECTIONS, grantAccess, grantedConnections, isConnection, revokeAccess } from "./remote-access.js";
 import { confirmReviewed, describeUnclear } from "./review.js";
 import { readSettings, saveSettings, writerDir } from "./settings.js";
 import { Stop, type AppStatus, type WriterSettings } from "./types.js";
+import { REMOTE_PATH, REMOTE_PORT } from "./remote.js";
+import { isProgram } from "./system.js";
 import { createUi } from "./ui-helper.js";
 
 export const USAGE = `logos-notes: choose what AI assistants may change in your Logos notes
@@ -22,9 +24,10 @@ export const USAGE = `logos-notes: choose what AI assistants may change in your 
   logos-version               accept the Logos version that is running now
   review                      show what an unclear change left behind
   review confirm              open a window to mark it as reviewed
-  chatgpt on | off            accept or refuse requests from ChatGPT
+  chatgpt install | remove    set up or remove the endpoint ChatGPT needs
+  chatgpt on | off            accept or refuse changes asked for by ChatGPT
   chatgpt connect NAME        make a new secret for "personal" or "business"
-  chatgpt disconnect NAME     stop accepting that connection
+  chatgpt disconnect NAME     refuse that connection, for reading too
 
 Every change still needs your approval in a window on this Mac.`;
 
@@ -35,6 +38,9 @@ export interface CliDeps {
   databases: () => string[];
   status: () => Promise<AppStatus>;
   print: (line: string) => void;
+  /** Sets up and starts the endpoint, and returns its app. */
+  install: () => Promise<string>;
+  remove: () => Promise<void>;
 }
 
 /** Runs one command and returns the exit code. */
@@ -98,9 +104,21 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
     case "chatgpt": {
       const [action, name] = rest;
       if ((action === "on" || action === "off") && rest.length === 1) return save({ remote: action === "on" });
+      if (action === "install" && rest.length === 1) {
+        print(`The endpoint is running. Now allow this app in System Settings > Privacy & Security > Accessibility:\n${await deps.install()}`);
+        return 0;
+      }
+      if (action === "remove" && rest.length === 1) {
+        await deps.remove();
+        print("The endpoint is stopped and removed. ChatGPT cannot reach your notes through it.");
+        return 0;
+      }
       if (rest.length !== 2 || !isConnection(name)) return usage();
       if (action === "connect") {
-        print(`Made a new secret for ${CONNECTIONS[name]}, in a file only you can read:\n${grantAccess(dir, name)}`);
+        const path = grantAccess(dir, name);
+        print(`Made a new secret for ${CONNECTIONS[name]}, in a file only you can read. Start its tunnel with:`);
+        print(`  --mcp.server-url "url=http://127.0.0.1:${REMOTE_PORT}${REMOTE_PATH}"`);
+        for (const flag of ["--mcp.extra-headers", "--mcp.discovery-extra-headers"]) print(`  ${flag} "Authorization: file:${path}"`);
         return 0;
       }
       if (action !== "disconnect") return usage();
@@ -141,7 +159,7 @@ function show(s: WriterSettings, { dir, print }: CliDeps): void {
   print(`ChatGPT:         ${s.remote ? "ON" : "off"}; connections: ${grantedConnections(dir).join(", ") || "none"}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isProgram(import.meta.url)) {
   const ui = createUi();
   const deps: CliDeps = {
     dir: writerDir(), databases: findNotesDatabases, print: console.log,
@@ -149,6 +167,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await ui.prepare();
       return ui.status();
     },
+    install: async () => {
+      const { app, agent } = await writeEndpoint(endpointPlaces());
+      await startEndpoint(agent);
+      return app;
+    },
+    remove: () => removeEndpoint(endpointPlaces()),
   };
   runCli(process.argv.slice(2), deps).then(
     (code) => (process.exitCode = code),

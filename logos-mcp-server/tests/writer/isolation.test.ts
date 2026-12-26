@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from "child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { execFileSync, spawn, spawnSync } from "child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { PassThrough } from "stream";
@@ -9,6 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APPROVAL_SOURCE, readAnswer } from "../../src/writer/approval.js";
 import { acquireLock } from "../../src/writer/journal.js";
+import { appSource, writeEndpoint } from "../../src/writer/endpoint.js";
 import { describePlan } from "../../src/writer/describe.js";
 import { buildSwift } from "../../src/writer/swift-build.js";
 import { whenClosed } from "../../src/writer/system.js";
@@ -118,6 +119,24 @@ describe("the approval window", () => {
     const drawn = execFileSync(test, { input: JSON.stringify({ ...request, seconds: 1, picture: join(home, "w.png") }), encoding: "utf8" });
     expect(drawn).toContain("on John 3:16");
     for (const line of text.split("\n")) expect(drawn).toContain(line);
+  }, 60_000);
+});
+
+describe.runIf(canBuild)("the endpoint's own app", () => {
+  it("runs exactly the given script, passes its end on, and is left alone when unchanged", async () => {
+    const script = join(home, "remote.js");
+    writeFileSync(script, "console.error('started ' + process.argv.length); process.exit(7)");
+    const places = { apps: join(home, "a"), agents: join(home, "b"), logs: join(home, "c"), node: process.execPath, script };
+    const { app, agent } = await writeEndpoint(places, home);
+    const program = join(app, "Contents", "MacOS", "logos-notes");
+    const ran = spawnSync(program, ["ignored"], { encoding: "utf8" });
+    expect([ran.status, ran.stderr.trim()]).toEqual([7, "started 2"]);
+    execFileSync("/usr/bin/codesign", ["--verify", app]);
+    execFileSync("/usr/bin/plutil", ["-lint", agent, join(app, "Contents", "Info.plist")]);
+    const made = statSync(program).ino;
+    await writeEndpoint(places, home);
+    expect(statSync(program).ino).toBe(made);
+    expect(appSource('/a "b"', "/c")).toContain('"/a \\"b\\""');
   }, 60_000);
 });
 

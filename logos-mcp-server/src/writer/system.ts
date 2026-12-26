@@ -1,10 +1,21 @@
 import { execFile } from "child_process";
+import { realpathSync } from "fs";
 import type { Readable } from "stream";
+import { fileURLToPath } from "url";
 import { askOwner } from "./approval.js";
 import { findNotesDatabases } from "./notes-snapshot.js";
 import type { RunDeps } from "./run.js";
 import { loadSettings } from "./settings.js";
 import { createUi } from "./ui-helper.js";
+
+/** Whether this file is the program that was started, also through a link such as npm makes. */
+export function isProgram(url: string): boolean {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url));
+  } catch {
+    return false;
+  }
+}
 
 /** Fires when the client that started this server closes its input. */
 export function whenClosed(input: Readable): AbortSignal {
