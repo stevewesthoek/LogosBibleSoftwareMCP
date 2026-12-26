@@ -75,6 +75,7 @@ pointer and the clipboard the whole time. The owner was using the Mac.
 | Logos hidden or minimized | Passed. Logos comes back, directly behind the front window |
 | The owner clicked in Logos after about 9,400 characters | Typing stopped at once. The note held exactly the first 9,446 characters, and the request asked for review |
 | A step while Logos is in front | Refused, nothing changed |
+| The installed 1.4.0 package, with a study of two notes approved in the real window | Passed. Both texts saved exactly |
 | Any other note or notebook | None changed. Every change is compared with all of them |
 | Tools of both servers | The same names, descriptions, parameters and instructions as 1.3.0 |
 | Automated tests | 737 passed |
@@ -83,7 +84,7 @@ pointer and the clipboard the whole time. The owner was using the Mac.
 
 - The foreground mode in Logos after these changes. Its code was kept, and shares
   parts that did change. Testing it would have taken over the owner's screen.
-- A real click in the approval window with this version, and a request from ChatGPT.
+- A request from ChatGPT with this version.
 - Logos on another desktop or behind a full-screen app, and a locked Mac.
 - Another version of Logos or macOS.
 
