@@ -44,7 +44,7 @@ These are for the developer setup with Claude Code. The desktop extension above 
 |-------------|---------|
 | **macOS or Windows** | macOS uses the `open` command and AppleScript; Windows uses the registered `logos4:` protocol handler and `tasklist` |
 | **Logos Bible Software** | macOS: `/Applications/Logos.app` (test the exact candidate before promotion); Windows: standard install under `%LOCALAPPDATA%\Logos` |
-| **Node.js** | Node.js 24 LTS (`>=24 <25`); see `logos-mcp-server/.nvmrc` |
+| **Node.js** | Node.js 24 LTS or 26 (`>=24 <27`); see `logos-mcp-server/.nvmrc` |
 | **MCP client** | Any MCP client that supports stdio or Streamable HTTP; Claude Code setup is shown below |
 | **Biblia API Key** | Optional; needed only for Biblia-backed Bible-text/search tools. Get a free key from [bibliaapi.com](https://bibliaapi.com/) |
 | **Xcode Command Line Tools** | Optional; `clang` is required only for the macOS `capture_panel_screenshot` helper (`xcode-select --install`) |

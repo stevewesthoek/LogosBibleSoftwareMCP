@@ -13,8 +13,8 @@
     "upstreamRemoteName": "upstream"
   },
   "runtime": {
-    "node": ">=24 <25",
-    "validatedNode": "24.16.0",
+    "node": ">=24 <27",
+    "validatedNode": "26.15.1",
     "operatingSystems": [
       "macOS",
       "Windows"
@@ -52,7 +52,7 @@
   "validation": {
     "validatedOn": "2026-12-26",
     "build": "passed",
-    "automatedTestsPassed": 185,
+    "automatedTestsPassed": 726,
     "mcpToolCount": 40,
     "productionDependencyAudit": "zero vulnerabilities",
     "localLogosSmoke": {

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0 - unreleased
+## 1.3.0 - 2026-12-26
 
 You can now let an AI assistant write complete Bible studies in Logos and organize
 your notes, with your approval for every change.
@@ -20,6 +20,12 @@ your notes, with your approval for every change.
 - **An endpoint for ChatGPT**, separate from the read-only one, with its own secret
   for each account.
 
+### Fixed
+
+- The study server ended at once when it was started through the command that npm
+  installs (`logos-mcp`).
+- The README and the desktop extension linked to a repository that no longer exists.
+
 ### Changed
 
 - The study server registers 40 tools instead of 36. Existing tools, the
@@ -37,5 +43,6 @@ your notes, with your approval for every change.
   and someone at the Mac.
 - Logos's terms restrict automated use. Get their permission first; see
   [the guide](docs/notes-guide.md#permission-from-logos).
-- Changes from ChatGPT have been tested against the local endpoint, not yet over a
-  live ChatGPT connection.
+- The ChatGPT route was tested on one Mac through OpenAI's tunnel program and its
+  local stand-in for OpenAI's side. A live ChatGPT connection had not been tested
+  when this version was made.

@@ -14,18 +14,19 @@ They are separate programs, so clients that use the study server are not affecte
 
 ## Install
 
-You need Logos 56 for Mac, Node.js 24, Xcode's command line tools
+You need Logos 56 for Mac, Node.js 24 or 26, Xcode's command line tools
 (`xcode-select --install`), and one existing notebook in Logos.
 
-1. In the `logos-mcp-server` folder, build the package and install it:
+1. Install the package from the [release](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/tag/v1.3.0):
 
    ```bash
-   npm ci && npm run build && npm pack
+   npm install --global https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/download/v1.3.0/logos-mcp-server-1.3.0.tgz
    ```
 
-   ```bash
-   npm install --global ./logos-mcp-server-1.3.0.tgz
-   ```
+   npm may say that it skipped an install script. That is fine: the tools then use
+   the database reader built into Node. To build the package yourself, run
+   `npm ci && npm run build && npm pack` in `logos-mcp-server` and install the file
+   that makes.
 
 2. With Logos open, accept its version, choose what is allowed, and turn it on:
 
@@ -55,7 +56,7 @@ You need Logos 56 for Mac, Node.js 24, Xcode's command line tools
 ### Claude Code
 
 ```bash
-claude mcp add --scope user logos-notes -- logos-notes-mcp
+claude mcp add --scope user logos-notes -- "$(command -v node)" "$(npm root -g)/logos-mcp-server/dist/writer/main.js"
 ```
 
 Allow the app you run Claude Code in (Claude, Terminal or your editor) under
@@ -73,7 +74,7 @@ Your existing read-only connection stays as it is.
 |---|---|---|---|
 | Claude Code | Yes | Yes | Runs on this Mac |
 | Claude desktop extension | Yes | No | Contains the study server only |
-| ChatGPT, personal | Yes | Over its own tunnel, if the plan allows it | [Check your plan](../logos-mcp-server/docs/chatgpt.md#reading-and-changing-notes). Not yet tested live |
+| ChatGPT, personal | Yes | Over its own tunnel, if your plan allows it | [Check your plan](../logos-mcp-server/docs/chatgpt.md#reading-and-changing-notes). Not yet tested live |
 | ChatGPT, Business | Yes | Yes, over its own tunnel | An admin or owner must add it. Not yet tested live |
 
 Whichever client asks, someone has to click in the window on your Mac. A remote
@@ -222,8 +223,25 @@ claude mcp remove --scope user logos-notes
 logos-notes chatgpt remove
 ```
 
-To return to 1.2.0, install that version again. Notes made with 1.3.0 are ordinary
-Logos notes and stay.
+To remove the programs as well:
+
+```bash
+npm uninstall --global logos-mcp-server
+```
+
+Notes made with 1.3.0 are ordinary Logos notes and stay. Keep the folder with your
+settings and journal if you may install it again: the journal is how a repeated
+request knows what it already did.
+
+## Upgrade
+
+Install the newer package in the same way, and start a new session in your client.
+If you use ChatGPT, run `logos-notes chatgpt install` again. Your settings and
+secrets stay. macOS may ask you to allow `Logos Notes` under Accessibility again.
+
+If you used the create-only prototype, remove its registration
+(`claude mcp remove logos-note-writer`). Its settings keep working, and allow only
+creating notes until you run `logos-notes changes`.
 
 ## Limits
 
