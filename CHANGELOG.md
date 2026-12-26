@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 - not released yet
+## 1.4.0 - 2026-12-26
 
 You can keep using your Mac while an AI assistant changes your Logos notes.
 
