@@ -95,7 +95,16 @@ const signature = (app: string) => run("/usr/bin/codesign", ["-dvvv", app]).then
 const domain = () => `gui/${process.getuid!()}`;
 export async function startEndpoint(agent: string): Promise<void> {
   await run("/bin/launchctl", ["bootout", `${domain()}/${ENDPOINT_LABEL}`]).catch(() => {});
-  await run("/bin/launchctl", ["bootstrap", domain(), agent]);
+  // The old endpoint may take a moment to end, and macOS refuses the new one until then.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await run("/bin/launchctl", ["bootstrap", domain(), agent]);
+      return;
+    } catch (error) {
+      if (attempt === 20) throw error;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
 }
 /** Stops the endpoint now and after a restart, and removes its app. */
 export async function removeEndpoint(places: EndpointPlaces): Promise<void> {

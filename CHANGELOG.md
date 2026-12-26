@@ -24,6 +24,8 @@ You can keep using your Mac while an AI assistant changes your Logos notes.
 
 - Replacing the text of a note longer than the Logos window was refused.
 - A long text no longer runs out of time.
+- `logos-notes chatgpt install` could fail while the endpoint was running, and leave it
+  stopped.
 
 ### Good to know
 
