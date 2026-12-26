@@ -647,7 +647,8 @@ export function createUi(): NotesUi {
     const path = await binary();
     try {
       const { outcome, detail, ...more } = await run(path, { ...request, command }, STEP_TIMEOUT_MS);
-      if (typeof more.panel === "string") panel = more.panel;
+      // A step that worked in the panel an earlier one opened leaves that one to be closed.
+      if (more.panel) panel = String(more.panel);
       if (outcome === "done" || outcome === "not_done") return { outcome, detail: String(detail) };
       return { outcome: "unknown", detail: String(detail) };
     } catch (error) {

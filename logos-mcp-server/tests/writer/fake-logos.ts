@@ -90,7 +90,11 @@ export class FakeLogos implements NotesUi {
   async status() { this.calls.push("status"); return this.app; }
   async activate() { this.calls.push("activate"); }
   async restoreFront(bundleId: string) { this.calls.push(`restoreFront:${bundleId}`); }
-  async tidy() { this.calls.push("tidy"); }
+  async tidy() {
+    this.calls.push("tidy");
+    // Logos discards a blank note without an anchor when its panel closes.
+    this.db.exec("UPDATE Notes SET IsDeleted = 1 WHERE Kind = 0 AND ContentRichText IS NULL AND AnchorsJson IS NULL");
+  }
   createNotebook({ title }: { title: string }) { return this.step("createNotebook", title, () => void this.addNotebook(title)); }
   renameNotebook({ notebook, title }: { notebook: NotebookTarget; title: string }) {
     return this.step("renameNotebook", title, () => void this.db.prepare("UPDATE Notebooks SET Title = ? WHERE ExternalId = ?").run(title, notebook.id));

@@ -15,7 +15,7 @@ A consumer-agnostic [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 If you use the Claude desktop app and only want the tools, you need no Node.js, no terminal and none of the setup further down. The extension works in both of the app's tabs, Claude and Code. Claude Code run from a terminal does not load desktop extensions; for that, use the setup below.
 
-1. Download `logos-bible-<version>.mcpb` from the [latest release](https://github.com/robrawks/LogosBibleSoftwareMCP/releases/latest).
+1. Download `logos-bible-<version>.mcpb` from the [latest release](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/latest).
 2. In Claude, open Settings, then Desktop app, then Extensions, and open Advanced settings. Drag the file onto that page, or choose "Install Extension…" and pick it.
 3. Claude shows a strongly worded warning (see below). Confirm to install the extension.
 4. Optionally paste a free Biblia API key from [bibliaapi.com](https://bibliaapi.com/) into the extension's settings. Only the tools that read and search Bible text need it; your library, notes and highlights work without it. Leave the two folder settings empty.
@@ -57,7 +57,6 @@ These are for the developer setup with Claude Code. The desktop extension above 
 ```bash
 git clone https://github.com/stevewesthoek/LogosBibleSoftwareMCP.git
 cd LogosBibleSoftwareMCP
-git remote add upstream https://github.com/robrawks/LogosBibleSoftwareMCP.git
 ```
 
 ### 2. Install dependencies and build

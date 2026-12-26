@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/robrawks/LogosBibleSoftwareMCP"
+    "url": "https://github.com/stevewesthoek/LogosBibleSoftwareMCP"
   },
-  "homepage": "https://github.com/robrawks/LogosBibleSoftwareMCP",
-  "documentation": "https://github.com/robrawks/LogosBibleSoftwareMCP#readme",
-  "support": "https://github.com/robrawks/LogosBibleSoftwareMCP/issues",
+  "homepage": "https://github.com/stevewesthoek/LogosBibleSoftwareMCP",
+  "documentation": "https://github.com/stevewesthoek/LogosBibleSoftwareMCP#readme",
+  "support": "https://github.com/stevewesthoek/LogosBibleSoftwareMCP/issues",
   "license": "MIT",
   "keywords": ["bible", "logos", "verbum", "bible study", "notes", "highlights"],
   "server": {

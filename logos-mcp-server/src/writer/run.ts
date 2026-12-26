@@ -256,13 +256,13 @@ class OneChange {
   }
 
   /** Waits until the database shows the change, then checks that it stays exactly so. */
-  private async confirm(check: () => string | null): Promise<void> {
+  private async confirm(check: () => string | null, tidy = true): Promise<void> {
     const until = this.deps.now() + SAVE_WAIT_MS;
     while (check() !== null && this.deps.now() < until) await this.deps.sleep(POLL_MS);
     await this.deps.sleep(SETTLE_MS);
     const problem = check();
     if (problem) throw new Stop("check_failed", problem);
-    await this.deps.ui.tidy();
+    if (tidy) await this.deps.ui.tidy();
   }
 
   /** Why the notes differ in any way other than the one intended, or null. */
@@ -314,7 +314,8 @@ class OneChange {
           const added = compareAll(this.before, db.fingerprints()).notes.added;
           row = added.length === 1 ? db.note({ rowId: added[0] }) : null;
           return this.difference({ added: 1 }) ?? this.placement(row!, notebook.id, change.anchor!) ?? (row!.blank ? null : "The new note already has text.");
-        });
+          // Logos discards a blank note without an anchor when its panel closes.
+        }, change.anchor !== null);
         const { rowId, id } = row!;
         this.noteId = id;
         await this.act(() => ui.enterText({ note: { id, notebook, text: "" }, text: change.text! }));

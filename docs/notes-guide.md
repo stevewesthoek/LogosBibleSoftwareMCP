@@ -97,7 +97,7 @@ Then:
 2. Click the button to approve, or **Cancel**. Return also means Cancel. The
    window closes by itself after 15 minutes, and that counts as no.
 3. Logos comes to the front. **Leave the mouse and keyboard alone** until your own
-   app returns. A note takes about 15 seconds, anything else about 8.
+   app returns. A note takes 15 to 25 seconds, anything else about 8.
 
 Each change is checked in Logos's database before the next one starts.
 
