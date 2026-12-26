@@ -344,13 +344,28 @@ creating notes until you run `logos-notes changes`.
 
 ## Permission from Logos
 
-Logos's terms restrict automated use. The owner of this installation has stated
-that they have an individual exemption, and that it covers automating the app and
-sending note text to an AI service. The document has not been seen by the authors
-of this software.
+[Logos's terms](https://www.logos.com/terms) restrict automated use without their
+permission. The owner of this installation has declared, on 2026-12-26, that:
 
-The exemption is personal. **It does not pass to other users of this software.**
-Get your own permission before you use the notes server. Still open for this
-owner: whether the exemption has an end date, and whether it covers other people
-in a ChatGPT Business workspace. Until that is known, give the Business connection
-to the owner's own account only.
+- every book and resource in their Logos library was purchased;
+- they hold a personal exemption that covers their use of this integration;
+- it covers the whole purchased library, and not only notes and notebooks;
+- it covers retrieving that content for their own Bible study, theological research
+  and book analysis with ChatGPT and Claude.
+
+This replaces the earlier statement here, which covered only automating the app and
+sending note text. It is the owner's own declaration. The authors of this software
+have not seen the document.
+
+What stays outside it:
+
+- **It does not pass to other users of this software.** Get your own permission first.
+- No public redistribution, resale or republication of retrieved text.
+- No circumvention of technical protection. Encrypted resource files are not read.
+- Conditions of individual publishers still apply. What Logos does not let its own
+  owner export is reported as unavailable.
+- Use for training AI models, which the terms name separately, is not part of the
+  declaration. Keep that setting off in the AI services you connect.
+- Still open: whether the exemption has an end date, and whether it covers other people
+  in a ChatGPT Business workspace. Until that is known, give the Business connection
+  to the owner's own account only.
