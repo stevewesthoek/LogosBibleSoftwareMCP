@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-26 · **Target version:** 1.5.0 · **Starts from:** `3ed5115` · **Checked with:** Logos 56.0.0.0242, macOS 27.3
 
-**Status:** feasibility checked with throwaway probes. Nothing here is built or released.
+**Status:** phase 1, the background reader, is built. No tool uses it yet, and nothing is
+installed or released.
 Results are tracked in the [acceptance checklist](../acceptance-1.5.0.md).
 
 ## Goal
@@ -54,7 +55,7 @@ were recognised as the right place by Logos's own location field and citation.
 | Pointer | The probes move nothing. The owner moved it in one run |
 | Clipboard | Unchanged in every read. Only the rejected service changed it |
 | Logos minimized | Logos comes back, behind the front window |
-| Tabs | A new tab for each resource. The same link reuses its tab. **Closing them is not solved:** the clean-up program ran into its limit of 38 s |
+| Tabs | A new tab for each resource. The same link reuses its tab. The probe that closed them ran into its limit of 38 s; phase 1 solved this |
 | Logos history | Reads are recorded there, as if the owner had opened the book |
 
 ### Limits that were found
@@ -65,6 +66,72 @@ were recognised as the right place by Logos's own location field and citation.
 - The search panel cannot be exported, so its list has to be recognised from the screen.
 - The way events reach Logos is the one of 1.4.0. It relies on a macOS function that
   Apple does not document.
+
+## Phase 1: the background reader
+
+The code is in `logos-mcp-server/src/library/`. One read opens the link, sends Command-P to
+Logos alone, reads the preview, closes it, and puts Logos back. It returns nothing until
+the place, and the book, are confirmed.
+
+**50 reads in a row, on 2026-12-26**, in nine books: Logos open behind other windows (36 reads),
+hidden (2) and minimized (12).
+
+| Check | Result |
+|---|---|
+| Right place | 44 reads |
+| Clear refusal | 6 reads: Hebrew without vowel points (4), a headword the dictionary does not have (2) |
+| Wrong text returned | 0. A place that was read twice gave the same text both times |
+| Time | 5.1 s with the window open (4.3 to 10.3), 7.1 s from minimized (4.9 to 11.4); median and range |
+| Tabs, window position, open dialogs | The same after every read |
+| Front app | Logos never came to the front, in 7,664 samples |
+| Pointer | 543 events from the owner's hardware, 0 from programs |
+| Clipboard | No change |
+
+After this run the check of the book was made stricter (see below). 15 more reads with the
+stricter check gave 12 right places and 3 refusals. In the first ten of them the observer
+twice saw the pointer in a new place without a mouse event, while the owner was using the mouse
+and with 0 events from programs.
+
+**Not tested:** Logos on another Space, a locked Mac, and the owner clicking in Logos during a
+read. The last one is only covered by unit tests. These need the owner's hands.
+
+### How it works
+
+- **Which book.** Logos puts a citation under every text it exports. It must name the book that
+  was asked for, and no other title in the library may fit it better, such as the New King James
+  Version for the King James Version. Otherwise the read is refused. This matters: a wrong link
+  once made Logos offer one of the owner's notebooks instead.
+- **Which place.** The location field of the preview must show the place that was asked for.
+  If the right book opened somewhere else, the refusal names that place.
+- **Closing a tab** is done by pressing its close button through Accessibility. No click is needed.
+- **A book the owner already has open** is read in their tab, and Logos's Back command then
+  returns it to where it was. Back is only used after a new line in Logos's own history,
+  because otherwise it would go one place too far.
+- **Keys.** Logos takes Command-P after it is told, alone, that it is active. When its window
+  was minimized, it also needs one click, sent to Logos only, on an empty spot in its side
+  bar. The pointer does not move. The click never goes to the title bar: a click there moved
+  the Logos window once while the owner was moving the mouse.
+- **The owner comes first.** While Logos is in front, a read waits up to 20 s and then gives
+  up. If the owner comes to Logos during a read, it stops, and tidies up before the next one.
+- **The lock** is shared with changes to notes. A read waits for a change. A change waits up
+  to 30 s for a read, and is still refused at once while another change runs.
+
+### What the owner can notice
+
+- A book that was already open in a tab becomes the active tab of its panel.
+- Reads appear in Logos's history.
+- A minimized or hidden Logos window shows behind the other windows for some seconds.
+
+### Limits
+
+- Two editions with the same title, such as a book and its "(Audio)" version, cannot be told
+  apart by their citation. A comparison of all 372 owned titles found no other kind of mix-up.
+- A King James verse was refused once, because Logos showed it two verses further, while
+  the test suite was also running. 12 more reads of that book were right. The same request can be repeated.
+- The Hebrew lexicon opens at the pointed headword, so a request without vowel points is
+  refused, with the pointed form in the answer. Phase 2 has to solve this.
+- The window must be on the desktop in use. On another Space the read is meant to be
+  refused; this was not tried.
 
 ## Architecture
 
@@ -82,7 +149,7 @@ Claude ─── logos-notes-mcp (stdio) ─────────────
 
 - **No new service, account or cost.** The Notes endpoint already has Accessibility, a
   secret and the Business tunnel. The older read-only provider on port 3123 is not touched.
-- **One lock** with the notes writer (`writer.lock`). A change goes first; a read waits.
+- **One lock** with the notes writer (`writer.lock`). They wait for each other.
 - **Adapters follow the catalog.** `MilestoneIndexes` says how a resource can be opened.
   Of 303 licensed text resources, 84 have a Bible index, 176 have pages and 26 have headwords.
 - **Search finds, the preview quotes.** Recognised text is only used to open a result. What
