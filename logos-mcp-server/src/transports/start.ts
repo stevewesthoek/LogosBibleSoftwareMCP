@@ -1,4 +1,4 @@
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import { isIP } from "node:net";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -19,7 +19,11 @@ function isAllowedLoopbackAuthority(authority: string | undefined, port: number,
 
 export async function startHttpTransport(
   createMcpServer: McpServerFactory,
-  options: { host?: string; port?: number; path?: string } = {},
+  options: {
+    host?: string; port?: number; path?: string;
+    /** Chooses the server for a caller, or null to turn it away. Without it, every local caller gets the same server. */
+    authorize?: (request: IncomingMessage) => McpServerFactory | null;
+  } = {},
 ): Promise<HttpServer> {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 3123;
@@ -62,7 +66,12 @@ export async function startHttpTransport(
       return;
     }
 
-    const mcpServer = createMcpServer();
+    const factory = options.authorize ? options.authorize(request) : createMcpServer;
+    if (!factory) {
+      response.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
+      return;
+    }
+    const mcpServer = factory();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     let closed = false;
     const closeRequest = () => {

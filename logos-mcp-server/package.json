@@ -20,12 +20,13 @@
     "knowledge-provider"
   ],
   "files": [
-    "dist",
-    "!dist/writer"
+    "dist"
   ],
   "bin": {
     "logos-mcp": "dist/index.js",
-    "logos-mcp-diagnose": "dist/cli.js"
+    "logos-mcp-diagnose": "dist/cli.js",
+    "logos-notes-mcp": "dist/writer/main.js",
+    "logos-notes": "dist/writer/cli.js"
   },
   "engines": {
     "node": ">=24 <25"

@@ -1,7 +1,10 @@
 import { execFile } from "child_process";
 import type { Readable } from "stream";
-import type { ApproachDeps } from "./create-note.js";
+import { askOwner } from "./approval.js";
 import { findNotesDatabases } from "./notes-snapshot.js";
+import type { RunDeps } from "./run.js";
+import { loadSettings } from "./settings.js";
+import { createUi } from "./ui-helper.js";
 
 /** Fires when the client that started this server closes its input. */
 export function whenClosed(input: Readable): AbortSignal {
@@ -10,10 +13,13 @@ export function whenClosed(input: Readable): AbortSignal {
   return controller.signal;
 }
 
-/** The parts of the writer's surroundings that creation and rehearsal share. */
-export function systemDeps(dir: string): Pick<ApproachDeps, "dir" | "databases" | "hasOpen" | "sleep" | "now"> {
+/** The real surroundings: this Mac, its owner and its Logos. */
+export function systemDeps(dir: string): RunDeps {
   return {
     dir,
+    ui: createUi(),
+    settings: () => loadSettings(dir),
+    approve: askOwner,
     databases: findNotesDatabases,
     hasOpen: (pid, path) =>
       new Promise((resolve) => {

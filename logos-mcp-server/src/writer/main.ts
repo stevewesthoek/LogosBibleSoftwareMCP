@@ -1,24 +1,21 @@
 #!/usr/bin/env node
-// Starts the create-only note writer over stdio. It has no network transport
-// and ignores the study server's transport settings.
+// Reads and changes Logos notes for an MCP client on this Mac, over stdio.
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { askOwner } from "./approval.js";
-import { createWriterServer } from "./server.js";
-import { loadSettings, writerDir } from "./settings.js";
+import { ChangeRequests } from "./requests.js";
+import { createNotesServer } from "./server.js";
+import { writerDir } from "./settings.js";
 import { systemDeps, whenClosed } from "./system.js";
-import { createUiHelper } from "./ui-helper.js";
 
 if (process.platform !== "darwin") {
-  console.error("The Logos note writer runs only on macOS.");
+  console.error("Changing Logos notes works only on macOS.");
   process.exit(1);
 }
 
-const dir = writerDir();
-const server = createWriterServer({
-  ...systemDeps(dir),
-  ui: createUiHelper(),
-  settings: () => loadSettings(dir),
-  approve: (request, signal) => askOwner(request, undefined, signal),
-  signal: whenClosed(process.stdin),
+const closed = whenClosed(process.stdin);
+const requests = new ChangeRequests(systemDeps(writerDir()), closed);
+const server = createNotesServer({ requests, remote: false });
+closed.addEventListener("abort", () => {
+  // A change under way is finished and checked before the program ends.
+  void requests.idle().finally(() => process.exit(0));
 });
 await server.connect(new StdioServerTransport());

@@ -1,5 +1,4 @@
-// Shared types of the create-only note writer. See
-// docs/design/2026-12-26-create-only-note-tool-design.md.
+import type { Permission } from "./operations.js";
 
 /** A deliberate stop, with a short code that callers and tests can rely on. */
 export class Stop extends Error {
@@ -9,11 +8,15 @@ export class Stop extends Error {
   }
 }
 
-/** What the writer is allowed to do on this Mac. */
+/** What the owner allows on this Mac. */
 export interface WriterSettings {
   enabled: boolean;
-  notebooks: string[];
+  /** Titles or IDs of the notebooks that may be changed, or "all". */
+  notebooks: string[] | "all";
+  changes: Permission[];
   logosVersions: string[];
+  /** Whether requests from the remote endpoint are accepted. */
+  remote: boolean;
 }
 
 export interface AppStatus {
@@ -26,57 +29,47 @@ export interface AppStatus {
   frontApp: string;
 }
 
-/** One reading of the visible Notes panel. */
-export interface PanelState {
-  frontmost: boolean;
-  newNoteButtons: number;
-  help: string;
-  dropdownOpen: boolean;
-  /** Text after "Notebook: " for every such filter shown. */
-  notebookFilters: string[];
-  /** Counts from sidebar entries whose title is exactly the notebook's. */
-  sidebarCounts: number[];
-  /** Every "(N results)" count shown. */
-  resultCounts: number[];
+/**
+ * What one step in Logos did. `not_done` is a promise that nothing changed.
+ * Anything uncertain is `unknown`.
+ */
+export interface StepReply {
+  outcome: "done" | "not_done" | "unknown";
+  detail: string;
+}
+
+export interface NotebookTarget {
+  id: string;
+  title: string;
+}
+export interface NoteTarget {
+  id: string;
+  /** The text it must show before anything is done to it. */
+  text: string;
+  notebook: NotebookTarget;
 }
 
 /**
- * `not_pressed` is a promise that no press was sent. Anything uncertain,
- * including an error status from the press itself, is `unknown`.
+ * The only things that can be done to the Logos interface. Each method after
+ * `tidy` does one thing, at most once.
  */
-export interface PressReply {
-  outcome: "pressed" | "not_pressed" | "unknown";
-  detail: string;
-}
-
-export interface TypeReply {
-  typed: number;
-  complete: boolean;
-  detail: string;
-}
-
-/** Everything up to, and never including, the press. Creation and rehearsal share it. */
-export interface NavigationHelper {
+export interface NotesUi {
   /** Compiles the helper if needed, so no later step waits for it. */
   prepare(): Promise<void>;
   status(): Promise<AppStatus>;
-  /** Brings Logos forward. */
   activate(): Promise<void>;
-  openVerse(url: string): Promise<void>;
-  freshPanel(): Promise<void>;
-  selectNotebook(title: string): Promise<void>;
-  readPanel(title: string): Promise<PanelState>;
   restoreFront(bundleId: string): Promise<void>;
-}
+  /** Closes the panel the last step opened. Only safe once Logos has saved the change. */
+  tidy(): Promise<void>;
 
-/** The only things the writer can do to the Logos interface. */
-export interface UiHelper extends NavigationHelper {
-  pressNewNote(expect: { help: string; notebook: string }): Promise<PressReply>;
-  typeBody(request: { reference: string; notebook: string; body: string }): Promise<TypeReply>;
-}
-
-/** The rehearsal's helper. Its program contains no code that presses New note or types. */
-export interface RehearsalHelper extends NavigationHelper {
-  /** Runs the checks made right before a press, and stops there. */
-  checkBoundary(expect: { help: string; notebook: string }): Promise<{ ready: boolean; detail: string }>;
+  /** Logos only describes a Notes panel that shows one notebook, so `beside` is opened to work from. */
+  createNotebook(request: { title: string; beside: NotebookTarget }): Promise<StepReply>;
+  renameNotebook(request: { notebook: NotebookTarget; title: string }): Promise<StepReply>;
+  trashNotebook(request: { notebook: NotebookTarget }): Promise<StepReply>;
+  /** Makes a blank note, attached to the passage when one is given. */
+  startNote(request: { notebook: NotebookTarget; anchor: string | null }): Promise<StepReply>;
+  /** Replaces the note's text. */
+  enterText(request: { note: NoteTarget; text: string }): Promise<StepReply>;
+  moveNote(request: { note: NoteTarget; to: NotebookTarget }): Promise<StepReply>;
+  trashNote(request: { note: NoteTarget }): Promise<StepReply>;
 }

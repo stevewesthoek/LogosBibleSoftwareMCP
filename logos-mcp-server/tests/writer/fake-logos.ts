@@ -1,141 +1,132 @@
 import Database from "better-sqlite3";
-import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { Approval, ApprovalRequest } from "../../src/writer/approval.js";
-import type { WriterDeps } from "../../src/writer/create-note.js";
-import type { AppStatus, PanelState, PressReply, TypeReply, UiHelper, WriterSettings } from "../../src/writer/types.js";
-
-export const NOTEBOOK = "Test Notebook";
-export const REQUEST = { notebook: NOTEBOOK, reference: "Romans 8:28", body: "All things work together: a well-known verse, no. 28!" };
-export const ROMANS = '[{"reference":{"raw":"bible+nkjv.66.8.28"}}]';
+import { Journal } from "../../src/writer/journal.js";
+import type { Operation } from "../../src/writer/operations.js";
+import { runChanges, type RunDeps } from "../../src/writer/run.js";
+import type { AppStatus, NotebookTarget, NotesUi, StepReply, WriterSettings } from "../../src/writer/types.js";
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-export const richText = (s: string) => `<Paragraph><Run FontSize="12" Text="${escape(s)}"/></Paragraph>`;
+export const richText = (s: string) => s.split("\n").map((p) => `<Paragraph><Run FontSize="12" Text="${escape(p)}"/></Paragraph>`).join("");
+const RAW: Record<string, string> = { "Romans 8:28": "bible+nkjv.66.8.28", "John 3:16-18": "bible+nkjv.64.3.16-64.3.18", "John 3:16": "bible.64.3.16" };
+export const anchorJson = (reference: string | null) => (reference ? JSON.stringify([{ reference: { raw: RAW[reference] } }]) : null);
+export const id = (n: number) => n.toString(16).padStart(32, "0");
+export const STUDY = id(1), SERMONS = id(2), OLD_NOTE = id(101), SERMON_NOTE = id(102), HIGHLIGHT = id(103);
+const DONE: StepReply = { outcome: "done", detail: "" };
 
 /**
- * Stands in for Logos: a throwaway notes database plus a scripted interface.
- * Nothing here reaches the real app. Tests replace single methods or fields
- * to produce one fault at a time.
+ * Stands in for Logos: a throwaway notes database plus an interface that
+ * changes it. Nothing here reaches the real app. Tests replace single methods
+ * or fields to produce one fault at a time.
  */
-export class FakeLogos implements UiHelper {
-  readonly root = mkdtempSync(join(tmpdir(), "logos-writer-"));
+export class FakeLogos implements NotesUi {
+  readonly root = mkdtempSync(join(tmpdir(), "logos-notes-"));
   readonly dir = join(this.root, "writer");
   readonly dbPath = join(this.root, "notestool.db");
   readonly db = new Database(this.dbPath);
   readonly calls: string[] = [];
-  presses = 0;
+  readonly approvals: ApprovalRequest[] = [];
   clock = Date.parse("2026-12-26T12:00:00Z");
   app: AppStatus = { running: true, pid: 4242, version: "56.0.0.0242", trusted: true, frontApp: "com.example.editor" };
-  settings: WriterSettings = { enabled: true, notebooks: [NOTEBOOK], logosVersions: ["56.0.0.0242"] };
+  settings: WriterSettings = { enabled: true, notebooks: "all", changes: ["create", "update", "move", "rename", "delete"], logosVersions: ["56.0.0.0242"], remote: true };
   answer: Approval = "approved";
-  approvals: ApprovalRequest[] = [];
+  whileAsking = () => {};
+  onSleep = () => {};
   open = true;
   databases = [this.dbPath];
-  panel: Partial<PanelState> = {};
-  help = "";
-  anchor: string | null = ROMANS;
-  target = "nb-test";
-  /** Runs after the press, once the blank note exists. */
-  afterPress = () => {};
-  /** Runs when typing has finished. */
-  afterTyping = () => {};
-  store = richText;
-  onSleep = () => {};
-  /** Runs while the approval dialog is open. */
-  whileAsking = () => {};
-  settingsFault: Error | null = null;
   cancel = new AbortController();
-  private statusReads = 0;
-  private statusHook = { at: 0, run: () => {} };
-  /** Runs something at the nth look at the app. The second comes just before the press. */
-  onStatus(at: number, run: () => void): void { this.statusHook = { at, run }; }
+  /** Runs before the named step changes anything. */
+  before: Partial<Record<keyof NotesUi, () => void>> = {};
+  /** Runs after the named step's change. */
+  after: Partial<Record<keyof NotesUi, () => void>> = {};
+  /** Replaces the named step's reply. The change is still made unless it is not_done. */
+  replies: Partial<Record<keyof NotesUi, StepReply>> = {};
+  store = richText;
+  private next = 200;
 
   constructor() {
     this.db.exec(`
       CREATE TABLE Notes (NoteId integer primary key autoincrement, ExternalId text not null, RevisionToken text,
         CreatedDate text not null, ModifiedDate text, IsDeleted bool not null default 0, IsTrashed bool not null default 0,
-        IsSyncing bool not null default 0, Kind int not null, ContentRichText text, AnchorsJson text, NotebookExternalId text not null);
-      CREATE TABLE Notebooks (NotebookId integer primary key autoincrement, ExternalId text not null, ModifiedDate text,
+        IsSyncing bool not null default 0, Kind int not null, ContentRichText text, AnchorsJson text, TagsJson text, Rank int, NotebookExternalId text not null);
+      CREATE TABLE Notebooks (NotebookId integer primary key autoincrement, ExternalId text not null, RevisionToken text, CreatedDate text not null default '2026-01-01T00:00:00Z', ModifiedDate text,
         IsDeleted bool not null default 0, IsTrashed bool not null default 0, Title text);
-      CREATE TABLE NoteAnchorTextRanges (NoteId integer not null);
-      CREATE TABLE SyncUploads (UploadId text not null);
       CREATE TABLE SyncingNotes (NoteId integer not null);
-      INSERT INTO Notebooks (ExternalId, Title) VALUES ('nb-test', '${NOTEBOOK}'), ('nb-other', 'Sermons');
+      INSERT INTO Notebooks (ExternalId, Title) VALUES ('${STUDY}', 'Study'), ('${SERMONS}', 'Sermons');
     `);
-    this.addNote({ id: "old-1", notebook: "nb-other", content: richText("Earlier note") });
-    this.addNote({ id: "old-2", notebook: "nb-test", content: null });
+    this.addNote(OLD_NOTE, STUDY, "Old note", "Romans 8:28");
+    this.addNote(SERMON_NOTE, SERMONS, "Sermon idea", null);
+    this.addNote(HIGHLIGHT, SERMONS, null, null, 1);
   }
-
-  addNote(n: { id: string; notebook: string; content: string | null; anchor?: string | null; kind?: number }): number {
-    return Number(
-      this.db
-        .prepare("INSERT INTO Notes (ExternalId, CreatedDate, Kind, ContentRichText, AnchorsJson, NotebookExternalId) VALUES (?, '2026-12-26T00:00:00Z', ?, ?, ?, ?)")
-        .run(n.id, n.kind ?? 0, n.content, n.anchor ?? null, n.notebook).lastInsertRowid,
-    );
-  }
-  count(): number {
-    return (this.db.prepare("SELECT count(*) AS n FROM Notes").get() as { n: number }).n;
-  }
-
-  prepare = async () => {};
-  status = async () => {
-    if (++this.statusReads === this.statusHook.at) this.statusHook.run();
-    return this.app;
-  };
-  activate = async () => { this.calls.push("activate"); };
-  openVerse = async (url: string) => {
-    this.calls.push(url);
-    this.help ||= "New note on Romans 8:28";
-  };
-  freshPanel = async () => { this.calls.push("freshPanel"); };
-  selectNotebook = async (title: string) => { this.calls.push(`select ${title}`); };
-  readPanel = async (title: string): Promise<PanelState> => {
-    const { n } = this.db
-      .prepare("SELECT count(*) AS n FROM Notes n JOIN Notebooks b ON b.ExternalId = n.NotebookExternalId WHERE b.Title = ? AND n.IsDeleted = 0")
-      .get(title) as { n: number };
-    return {
-      frontmost: true, newNoteButtons: 1, help: this.help, dropdownOpen: false,
-      notebookFilters: [title], sidebarCounts: [n], resultCounts: [n], ...this.panel,
-    };
-  };
-  pressNewNote = async (_expect: { help: string; notebook: string }): Promise<PressReply> => {
-    // A crash from here on must find a blocking entry already on disk.
-    if (!/"state":"(armed|pressed)"\}\n$/.test(readFileSync(join(this.dir, "journal.jsonl"), "utf8"))) throw new Error("pressed before the journal said so");
-    this.presses++;
-    this.addNote({ id: "new-note", notebook: this.target, content: null, anchor: this.anchor });
-    const at = new Date(this.clock).toISOString();
-    this.db.prepare("UPDATE Notebooks SET ModifiedDate = ? WHERE ExternalId = 'nb-test'").run(at);
-    this.db.prepare("UPDATE Notes SET ModifiedDate = ? WHERE ExternalId = 'new-note'").run(at);
-    this.afterPress();
-    return { outcome: "pressed", detail: "status 0" };
-  };
-  typeBody = async ({ body }: { body: string }): Promise<TypeReply> => {
-    this.calls.push("typeBody");
-    this.db.prepare("UPDATE Notes SET ContentRichText = ? WHERE ExternalId = 'new-note'").run(this.store(body));
-    this.afterTyping();
-    return { typed: body.length, complete: true, detail: "" };
-  };
-  restoreFront = async (id: string) => { this.calls.push(`restore ${id}`); };
-
-  deps(): WriterDeps {
-    return {
-      dir: this.dir,
-      ui: this,
-      settings: () => {
-        if (this.settingsFault) throw this.settingsFault;
-        return this.settings;
-      },
-      signal: this.cancel.signal,
-      databases: () => this.databases,
-      hasOpen: async () => this.open,
-      approve: async (request) => { this.approvals.push(request); this.whileAsking(); return this.answer; },
-      sleep: async (ms) => { this.clock += ms; this.onSleep(); },
-      now: () => this.clock,
-    };
-  }
-  dispose(): void {
+  close(): void {
     this.db.close();
     rmSync(this.root, { recursive: true, force: true });
+  }
+
+  addNote(noteId: string, notebook: string, text: string | null, anchor: string | null = null, kind = 0): void {
+    this.db.prepare("INSERT INTO Notes (ExternalId, CreatedDate, Kind, ContentRichText, AnchorsJson, NotebookExternalId) VALUES (?, '2026-12-26T00:00:00Z', ?, ?, ?, ?)")
+      .run(noteId, kind, text === null ? null : richText(text), anchorJson(anchor), notebook);
+  }
+  addNotebook(title: string, notebookId = id(this.next++)): string {
+    this.db.prepare("INSERT INTO Notebooks (ExternalId, Title) VALUES (?, ?)").run(notebookId, title);
+    return notebookId;
+  }
+  row(noteId: string): Record<string, unknown> { return this.db.prepare("SELECT * FROM Notes WHERE ExternalId = ?").get(noteId) as Record<string, unknown>; }
+  count(table: "Notes" | "Notebooks"): number { return (this.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n; }
+  /** Steps that change Logos, in order. */
+  get steps(): string[] { return this.calls.filter((c) => !["prepare", "status", "activate", "restoreFront", "tidy"].includes(c.split(":")[0])); }
+
+  private step(name: keyof NotesUi, detail: string, change: () => void): Promise<StepReply> {
+    this.calls.push(`${name}:${detail}`);
+    this.before[name]?.();
+    const reply = this.replies[name] ?? DONE;
+    if (reply.outcome !== "not_done") change();
+    this.after[name]?.();
+    return Promise.resolve(reply);
+  }
+  async prepare() { this.calls.push("prepare"); }
+  async status() { this.calls.push("status"); return this.app; }
+  async activate() { this.calls.push("activate"); }
+  async restoreFront(bundleId: string) { this.calls.push(`restoreFront:${bundleId}`); }
+  async tidy() { this.calls.push("tidy"); }
+  createNotebook({ title }: { title: string }) { return this.step("createNotebook", title, () => void this.addNotebook(title)); }
+  renameNotebook({ notebook, title }: { notebook: NotebookTarget; title: string }) {
+    return this.step("renameNotebook", title, () => void this.db.prepare("UPDATE Notebooks SET Title = ? WHERE ExternalId = ?").run(title, notebook.id));
+  }
+  trashNotebook({ notebook }: { notebook: NotebookTarget }) {
+    // Logos marks only the notebook, not the notes in it.
+    return this.step("trashNotebook", notebook.title, () => {
+      this.db.prepare("UPDATE Notebooks SET IsTrashed = 1 WHERE ExternalId = ?").run(notebook.id);
+    });
+  }
+  startNote({ notebook, anchor }: { notebook: NotebookTarget; anchor: string | null }) {
+    return this.step("startNote", `${notebook.title}/${anchor}`, () => this.addNote(id(this.next++), notebook.id, null, anchor));
+  }
+  enterText({ note, text }: { note: { id: string; text: string }; text: string }) {
+    return this.step("enterText", `${note.text}=>${text}`, () => void this.db.prepare("UPDATE Notes SET ContentRichText = ?, ModifiedDate = 'later' WHERE ExternalId = ?").run(this.store(text), note.id));
+  }
+  moveNote({ note, to }: { note: { id: string }; to: NotebookTarget }) {
+    return this.step("moveNote", to.title, () => void this.db.prepare("UPDATE Notes SET NotebookExternalId = ? WHERE ExternalId = ?").run(to.id, note.id));
+  }
+  trashNote({ note }: { note: { id: string } }) {
+    return this.step("trashNote", note.id, () => void this.db.prepare("UPDATE Notes SET IsTrashed = 1 WHERE ExternalId = ?").run(note.id));
+  }
+
+  deps(): RunDeps {
+    return {
+      dir: this.dir, ui: this, settings: () => this.settings, databases: () => this.databases,
+      hasOpen: async () => this.open,
+      approve: async (request) => { this.approvals.push(request); this.whileAsking(); return this.answer; },
+      sleep: async (ms) => { this.clock += ms; this.onSleep(); await new Promise((r) => setImmediate(r)); }, now: () => this.clock,
+    };
+  }
+  get journal(): Journal { return new Journal(this.dir); }
+  /** Runs a request to its end and returns its record. */
+  async run(operations: Operation[], more: { source?: string; remote?: boolean } = {}) {
+    let requestId = "";
+    await runChanges({ operations, source: "tests", remote: false, ...more }, this.deps(), (found) => (requestId = found), this.cancel.signal);
+    return this.journal.records().find((r) => r.id === requestId)!;
   }
 }

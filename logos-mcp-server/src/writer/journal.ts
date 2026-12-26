@@ -7,32 +7,60 @@ import { z } from "zod";
 import type { Fingerprints } from "./notes-snapshot.js";
 import { Stop } from "./types.js";
 
-const STATES = [
-  "requested", "approved", "armed", "pressed", "blank_verified", "typing",
-  "verified", "refused", "abandoned", "needs_review", "reviewed",
-] as const;
+// Where a request stands.
+//   waiting       the owner has not answered yet
+//   running       approved; changes are being made one at a time
+//   finished      every change was made and checked
+//   refused       nothing was changed
+//   stopped       some changes were made and checked, the rest were not started
+//   needs_review  one change may or may not have been made
+//   reviewed      the owner has dealt with an unclear change
+const STATES = ["waiting", "running", "finished", "refused", "stopped", "needs_review", "reviewed"] as const;
 export type RequestState = (typeof STATES)[number];
+const RESULTS = ["started", "done", "already_done", "not_done", "unclear"] as const;
+export type StepResult = (typeof RESULTS)[number];
 
-// A request resting in one of these can have left a note behind.
-const UNRESOLVED: ReadonlySet<RequestState> = new Set([
-  "armed", "pressed", "blank_verified", "typing", "needs_review",
-]);
-
-const EntrySchema = z.strictObject({
-  requestId: z.uuid(),
-  at: z.iso.datetime(),
-  state: z.enum(STATES),
-  notebook: z.string().optional(),
+const ChangeSchema = z.strictObject({
+  change: z.string(),
+  notebook: z.string(),
   notebookId: z.string().optional(),
-  reference: z.string().optional(),
-  bodyHash: z.string().optional(),
+  title: z.string().optional(),
+  to: z.string().optional(),
+  anchor: z.string().optional(),
   noteId: z.string().optional(),
-  reason: z.string().optional(),
+  textHash: z.string().optional(),
 });
-export type JournalEntry = z.infer<typeof EntrySchema>;
+/** What a change was, without the note's text. */
+export type ChangeSummary = z.infer<typeof ChangeSchema>;
 
-/** A request with every field its entries recorded, and its latest state. */
-export type RequestRecord = JournalEntry;
+const EntrySchema = z.union([
+  z.strictObject({
+    id: z.uuid(), at: z.iso.datetime(), state: z.enum(STATES),
+    source: z.string().optional(), changes: z.array(ChangeSchema).optional(), reason: z.string().optional(), message: z.string().optional(),
+  }),
+  z.strictObject({
+    id: z.uuid(), at: z.iso.datetime(), step: z.number().int().min(0), result: z.enum(RESULTS),
+    noteId: z.string().optional(), notebookId: z.string().optional(), reason: z.string().optional(),
+  }),
+]);
+export type JournalEntry = z.infer<typeof EntrySchema>;
+type NewEntry = JournalEntry extends infer E ? E extends JournalEntry ? Omit<E, "at"> : never : never;
+
+export interface RecordedChange extends ChangeSummary {
+  result: StepResult | "waiting";
+  reason?: string;
+}
+/** Everything recorded about one request. */
+export interface RequestRecord {
+  id: string;
+  submittedAt: string;
+  at: string;
+  state: RequestState;
+  source: string;
+  reason?: string;
+  message?: string;
+  changes: RecordedChange[];
+}
 
 function writeAll(fd: number, text: string): void {
   const bytes = Buffer.from(text, "utf8");
@@ -50,19 +78,19 @@ function syncDir(dir: string): void {
 
 /**
  * The append-only request journal. Every entry reaches the disk before
- * `append` returns, so a state always describes at least what has happened.
+ * `append` returns, so it always describes at least what has happened.
  * Only append while holding the lock.
  */
 export class Journal {
   private readonly path: string;
 
   constructor(private readonly dir: string) {
-    this.path = join(dir, "journal.jsonl");
+    this.path = join(dir, "requests.jsonl");
   }
 
   /**
    * Reads every request, oldest first. A last line cut off by a crash is
-   * ignored: the state before it is still true, and always the safer one.
+   * ignored: what came before it is still true, and always the safer reading.
    *
    * @throws Stop when a complete line cannot be read.
    */
@@ -72,18 +100,37 @@ export class Journal {
     lines.pop();
     const byId = new Map<string, RequestRecord>();
     for (const [index, line] of lines.entries()) {
-      let entry: JournalEntry;
       try {
-        entry = EntrySchema.parse(JSON.parse(line));
+        this.apply(byId, EntrySchema.parse(JSON.parse(line)));
       } catch {
-        throw new Stop("journal_damaged", `Line ${index + 1} of ${this.path} cannot be read. Nothing will be created until it is repaired.`);
+        throw new Stop("journal_damaged", `Line ${index + 1} of ${this.path} cannot be read. Nothing will be changed until it is repaired.`);
       }
-      byId.set(entry.requestId, { ...byId.get(entry.requestId), ...entry });
     }
     return [...byId.values()];
   }
 
-  append(entry: Omit<JournalEntry, "at">): void {
+  private apply(byId: Map<string, RequestRecord>, entry: JournalEntry): void {
+    let record = byId.get(entry.id);
+    if ("step" in entry) {
+      const change = record!.changes[entry.step];
+      const { id: _id, at, step: _step, ...found } = entry;
+      if (!change) throw new Error("no such change");
+      Object.assign(change, found);
+      record!.at = at;
+      return;
+    }
+    if (!record) {
+      record = { id: entry.id, submittedAt: entry.at, at: entry.at, state: entry.state, source: entry.source ?? "unknown", changes: [] };
+      byId.set(entry.id, record);
+    }
+    record.at = entry.at;
+    record.state = entry.state;
+    if (entry.changes) record.changes = entry.changes.map((change) => ({ ...change, result: "waiting" }));
+    if (entry.reason !== undefined) record.reason = entry.reason;
+    if (entry.message !== undefined) record.message = entry.message;
+  }
+
+  append(entry: NewEntry): void {
     const line = JSON.stringify(EntrySchema.parse({ ...entry, at: new Date().toISOString() })) + "\n";
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const isNew = !existsSync(this.path);
@@ -101,20 +148,29 @@ export class Journal {
     if (isNew) syncDir(this.dir);
   }
 
+  /** The request whose outcome a person has to look at first, if any. */
   unresolved(): RequestRecord | undefined {
-    return this.records().find((r) => UNRESOLVED.has(r.state));
+    return this.records().find((r) =>
+      r.state === "needs_review" || (r.state !== "reviewed" && r.changes.some((c) => c.result === "started" || c.result === "unclear")));
   }
 
-  /** Closes requests whose program stopped before anything was pressed. */
-  abandonUnfinished(): void {
+  /** Closes requests whose program stopped between changes, when nothing is unclear. */
+  closeInterrupted(): void {
+    if (this.unresolved()) return;
     for (const r of this.records()) {
-      if (r.state === "requested" || r.state === "approved") {
-        this.append({ requestId: r.requestId, state: "abandoned", reason: "The program stopped before pressing New note." });
-      }
+      if (r.state !== "waiting" && r.state !== "running") continue;
+      const made = r.changes.some((c) => c.result === "done");
+      this.append({ id: r.id, state: made ? "stopped" : "refused", reason: "interrupted", message: "The program stopped before the next change." });
     }
   }
 
-  /** Keeps the state of every record from before the press, for a review after a crash. */
+  /** IDs of notebooks made through this tool. */
+  ownNotebooks(): Set<string> {
+    return new Set(this.records().flatMap((r) =>
+      r.changes.filter((c) => c.change === "create_notebook" && c.result === "done" && c.notebookId).map((c) => c.notebookId!)));
+  }
+
+  /** Keeps the state of every record from before a change, for a review after a crash. */
   saveBaseline(requestId: string, baseline: Fingerprints): void {
     const path = this.baselinePath(requestId);
     const temp = `${path}.tmp`;
@@ -172,4 +228,27 @@ export async function acquireLock(dir: string): Promise<(() => Promise<void>) | 
       else reject(new Stop("lock_failed", `The lock could not be taken (exit ${code}).`));
     });
   });
+}
+
+/**
+ * The first, create-only version kept its own journal.
+ *
+ * @throws Stop when that version left a request nobody has reviewed.
+ */
+export function requireOldJournalSettled(dir: string): void {
+  const path = join(dir, "journal.jsonl");
+  if (!existsSync(path)) return;
+  const last = new Map<string, string>();
+  for (const line of readFileSync(path, "utf8").split("\n").slice(0, -1)) {
+    try {
+      const { requestId, state } = JSON.parse(line) as { requestId: string; state: string };
+      last.set(requestId, state);
+    } catch {
+      throw new Stop("journal_damaged", `${path} cannot be read.`);
+    }
+  }
+  const settled = ["requested", "approved", "verified", "refused", "abandoned", "reviewed"];
+  if ([...last.values()].some((state) => !settled.includes(state))) {
+    throw new Stop("review_required", `The earlier version left a request with an unclear result in ${path}. Check that note in Logos first.`);
+  }
 }
