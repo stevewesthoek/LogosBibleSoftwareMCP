@@ -66,6 +66,7 @@ import { getSermons, getSermon } from "./services/documents-reader.js";
 import { SOCRATIC_PROMPT_NAME, SOCRATIC_TOOL_NAME, socraticStudyText } from "./prompts/socratic.js";
 import type { CaptureToolType, GuideTarget, GuideTargetResolution, HistoryTarget, HistoryConfirmation, PassageResource, ReadingPlan, ReadingProgress } from "./types.js";
 import { registerProviderTools } from "./tools/provider-tools.js";
+import { registerNotebookTools } from "./tools/notebook-tools.js";
 import { createRemoteReadOnlyMcpServer } from "./tools/remote-profile.js";
 import { startConfiguredTransport } from "./transports/start.js";
 
@@ -1241,6 +1242,7 @@ export function createMcpServer() {
     })
   );
 
+  registerNotebookTools(server);
   registerProviderTools(server);
   return server;
 }

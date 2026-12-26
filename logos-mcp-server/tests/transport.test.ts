@@ -55,7 +55,7 @@ describe("MCP transports", () => {
       await client.connect(transport);
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
-      expect(names).toHaveLength(36);
+      expect(names).toHaveLength(40);
       expect(names).toEqual(expect.arrayContaining([
         "read_panel_text", "get_sermons", "get_sermon", "read_resource_at",
         "get_resource_reading_progress", "get_reading_history", "get_passage_lists", "find_passage_resources", "start_socratic_bible_study",
@@ -197,7 +197,7 @@ describe("MCP transports", () => {
       const listed = await client.listTools();
       const names = listed.tools.map((tool) => tool.name);
 
-      expect(names).toHaveLength(36);
+      expect(names).toHaveLength(40);
       expect(names).toEqual(expect.arrayContaining([
         "read_panel_text", "get_sermons", "get_sermon", "read_resource_at",
         "get_resource_reading_progress", "get_reading_history", "get_passage_lists", "find_passage_resources", "start_socratic_bible_study",
