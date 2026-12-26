@@ -1,9 +1,11 @@
 # Local create-only note tool: design
 
-Status, 2026-12-26: **ready for final acceptance; not activated.** Built, tested
-live with plain text, and reviewed independently. All four findings of that
-review were confirmed and [fixed](#second-independent-review), and one live
-[acceptance note](#acceptance-note) passed with the fixes. Turning it on:
+Status, 2026-12-26: **accepted by the owner and turned on for supervised use**, in
+one worktree and one test notebook. Built, tested live and reviewed
+independently. All four findings of that review were confirmed and
+[fixed](#second-independent-review), and one live
+[acceptance note](#acceptance-note) passed with the fixes. The fixes themselves
+have not been reviewed independently. Using it:
 [guide](../logos-note-writer-guide.md).
 
 Evidence: [Gate B and B2 results](../write-create-only-plan.md#gate-b-result).
@@ -23,8 +25,7 @@ The existing MCP server and its remote profile are not changed.
 **Functional feasibility: shown, for the accepted text.** The tool has created four
 complete, correctly placed notes from single approvals.
 
-**Production readiness: no.** The reasons are listed under
-[Before production](#before-production).
+**Use: supervised and local only.** See [Release conditions](#release-conditions).
 
 ### Every live run that reached the press
 
@@ -166,13 +167,12 @@ each exact note, one press per approval, and only allowed notebooks. It does not
 guard against other software running as the same user, which could change the
 settings, journal or helper, or click the dialog.
 
-### Before production
+### Release conditions
 
-1. The owner's final acceptance of the reviewed code.
-2. The owner's confirmation that the Logos exemption covers automating the
-   interface, sending results to an AI service, and its conditions or expiry.
-3. The owner's decision to turn it on, as the [guide](../logos-note-writer-guide.md)
-   describes.
+Met on 2026-12-26: the owner accepted the reviewed code, confirmed that their
+Logos exemption covers automating the interface and sending results to an AI
+service, saw the acceptance note pass, and asked for the tool to be turned on.
+The confirmation is recorded on the owner's statement.
 
 Each new Logos version needs its own check before it is allowed.
 

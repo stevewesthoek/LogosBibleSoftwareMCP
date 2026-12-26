@@ -5,21 +5,16 @@ verse, after you approve each note in a dialog on your Mac. It cannot edit, move
 or delete notes. How it works and why:
 [design](design/2026-12-26-create-only-note-tool-design.md).
 
-**Status: not activated.** Do not follow the steps below until the
-[release conditions](#release-conditions) are met.
-
-## Release conditions
-
-1. The owner accepts the final review.
-2. The owner confirms that their Logos exemption covers automating the app and
-   sending note text and results to an AI service.
-
-The [acceptance note](#acceptance-note) passed on 2026-12-26.
+**Status: turned on by the owner on 2026-12-26**, for Claude Code in one worktree
+and for the notebook `MCP Gate B 2026-12-26`. The owner accepted the release and
+confirmed that their Logos exemption covers automating the app and sending note
+text to an AI service. The [acceptance note](#acceptance-note) passed the same
+day.
 
 ## Which clients can use it
 
 Only a client you register it with, on this Mac. The steps register it with
-Claude Code for this one folder. It is a separate server from the read-only Logos
+Claude Code for this one worktree. It is a separate server from the read-only Logos
 MCP, has no network access, and is not part of the npm package, the Claude
 desktop extension or the ChatGPT connection. Do not add it to a remote
 connector.
@@ -42,14 +37,20 @@ that runs Claude Code. Run everything from `logos-mcp-server`.
    (umask 077; mkdir -p "$HOME/Library/Application Support/logos-note-writer"; echo '{"enabled": true, "notebooks": ["MCP Gate B 2026-12-26"], "logosVersions": ["56.0.0.0242"]}' > "$HOME/Library/Application Support/logos-note-writer/settings.json")
    ```
 
-3. Register it with Claude Code for this folder:
+3. Register it with Claude Code for this worktree. This writes `.mcp.json` in the
+   repository's top folder, which Git ignores:
 
    ```bash
-   claude mcp add --scope local logos-note-writer -- "$(command -v node)" "$PWD/dist/writer/main.js"
+   (N="$(command -v node)"; W="$PWD/dist/writer/main.js"; cd .. && claude mcp add --scope project logos-note-writer -- "$N" "$W")
    ```
 
-4. Start a new Claude Code session in this folder. It should offer
-   `create_reference_note` and `get_note_request`.
+   Do not use `--scope local`. In a Git worktree it covers the main checkout and
+   every other worktree too.
+4. Start `claude` in this folder and approve `logos-note-writer` when it asks. A
+   new session then offers `create_reference_note` and `get_note_request`.
+
+`npm run build` and removing `dist` affect the running tool, because it runs from
+`dist/writer`. After a change to the code, build again.
 
 To allow another notebook, add its exact title to `notebooks`. The change applies
 to the next request. Two active notebooks with the same title are refused.
@@ -142,7 +143,7 @@ If it does not pass, leave the writer off and settle the result as above.
 ## Roll back
 
 ```bash
-claude mcp remove --scope local logos-note-writer
+(cd .. && claude mcp remove --scope project logos-note-writer)
 ```
 
 Then turn it off as above, and remove the programs:

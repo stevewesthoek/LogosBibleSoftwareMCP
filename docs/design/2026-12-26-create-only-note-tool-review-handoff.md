@@ -41,7 +41,8 @@ Test them.
   text and the dialog's layout. In the Swift helper only the list of allowed
   characters changed.
 - The owner has reviewed both partial notes' requests, so none is unresolved on
-  their Mac. Writing is off.
+  their Mac. The owner has accepted the release and turned the tool on, in one
+  worktree and for one test notebook.
 
 ## Where to look hardest
 
@@ -64,8 +65,8 @@ Test them.
 - One character could go astray if another note is opened within milliseconds.
 - Software running as the same user is outside the security boundary.
 - Not seen live: a cancelled dialog disappearing.
-- The owner has not yet confirmed that the Logos exemption covers interface
-  automation. A review cannot settle that.
+- The owner states that their Logos exemption covers interface automation. A
+  review cannot settle that.
 
 ## Rules for the reviewer
 
