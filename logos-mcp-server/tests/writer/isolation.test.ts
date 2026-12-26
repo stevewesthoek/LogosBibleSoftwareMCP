@@ -208,7 +208,8 @@ describe("the approval dialog", () => {
     expect(DIALOG_SOURCE).toMatch(/DisplayAlert\(\s*seconds,/);
     expect(APPROVAL_SECONDS).toBe(60);
     const text = dialogText({ notebook: "N", reference: "John 3:16", body: '" & quit' }, CREATE_DIALOG);
-    expect(text).toContain("Notebook: N\nVerse: John 3:16\n\nText of the note, 8 characters:\n\u201c\" & quit\u201d\n");
+    expect(text).toContain("Notebook: N\nVerse: John 3:16\n\nText of the note, 8 characters:\n");
+    expect(text.split("\n").slice(4, 7)).toEqual(["\u2500".repeat(12), '" & quit', "\u2500".repeat(12)]);
     expect(DIALOG_SOURCE).not.toContain("quit");
   });
   it("shows the owner the whole request", async () => {

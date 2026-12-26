@@ -115,9 +115,10 @@ export class NotesDatabase {
   }
 
   /**
-   * Finds the one active notebook with this exact title.
+   * Finds the one active notebook with this exact title. Notes name their
+   * notebook by external ID, which the database does not keep unique.
    *
-   * @throws Stop when there is none, or more than one.
+   * @throws Stop when there is none, more than one, or another shares its ID.
    */
   notebook(title: string): { rowId: string; externalId: string; notes: number } {
     return this.read((db) => {
@@ -126,6 +127,10 @@ export class NotesDatabase {
         .all(title) as { rowId: number; id: string }[];
       if (found.length === 0) throw new Stop("notebook_missing", "No active notebook has exactly that title.");
       if (found.length > 1) throw new Stop("notebook_ambiguous", "More than one active notebook has that title.");
+      const sharing = db
+        .prepare("SELECT count(*) AS n FROM Notebooks WHERE ExternalId = ? AND IsDeleted = 0")
+        .get(found[0].id) as { n: number };
+      if (sharing.n !== 1) throw new Stop("notebook_ambiguous", "Another notebook has the same internal ID.");
       const row = db
         .prepare("SELECT count(*) AS n FROM Notes WHERE NotebookExternalId = ? AND IsDeleted = 0 AND IsTrashed = 0")
         .get(found[0].id) as { n: number };

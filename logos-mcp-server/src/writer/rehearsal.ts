@@ -70,8 +70,8 @@ export async function rehearseReferenceNote(input: CreateRequest, deps: Rehearsa
     }
     const journal = new Journal(deps.dir);
     requireNothingUnresolved(journal);
-    const { inTime } = await approach(request, settings, journal, { ...deps, ui }, session, () => {});
-    inTime();
+    const { lastLook } = await approach(request, settings, journal, { ...deps, ui }, session, () => {});
+    lastLook();
     const { ready, detail } = await ui.checkBoundary({ help: buttonHelp(request.reference), notebook: request.notebook });
     if (!ready) throw new Stop("not_ready", `The last check failed: ${detail}.`);
     outcome = { result: "boundary_reached", code: "rehearsed", message: "Every check passed. New note was not pressed." };

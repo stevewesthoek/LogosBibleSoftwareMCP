@@ -37,6 +37,11 @@ describe.runIf(process.platform === "darwin" && existsSync("/usr/bin/swiftc"))("
     expect(r.firstKeyMs).toBeGreaterThanOrEqual(1000);
   });
 
+  it("types curly quotes and accented letters unchanged", async () => {
+    const body = "\u201cWhy?\u201d asked Jos\u00e9. It\u2019s God\u2019s ag\u0101p\u0113.";
+    expect(await replay([], { body })).toMatchObject({ complete: true, output: body, typed: body.length, sentWhileWrong: 0 });
+  });
+
   it("handles the longest text in time", async () => {
     const r = await replay([], { body: "x".repeat(500) });
     expect(r).toMatchObject({ complete: true, typed: 500 });

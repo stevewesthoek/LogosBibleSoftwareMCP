@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createReferenceNote, MAX_BODY, TEXT_RULE, type WriterDeps } from "./create-note.js";
+import { createReferenceNote, MAX_BODY, TEXT_EXCLUSIONS, TEXT_RULE, type WriterDeps } from "./create-note.js";
 import { Journal } from "./journal.js";
 import { Stop } from "./types.js";
 
@@ -28,7 +28,7 @@ export function createWriterServer(deps: WriterDeps): McpServer {
       inputSchema: {
         notebook: z.string().min(1).max(200).describe("Exact title of an existing notebook the owner has allowed"),
         reference: z.string().min(1).max(60).describe("One verse, such as Romans 8:28"),
-        body: z.string().min(1).max(MAX_BODY).describe(`One paragraph. It must ${TEXT_RULE}. No quotes, apostrophes or verse numbers such as 3:16`),
+        body: z.string().min(1).max(MAX_BODY).describe(`One paragraph. It must ${TEXT_RULE}. ${TEXT_EXCLUSIONS}. The verse itself belongs in reference`),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },

@@ -110,6 +110,15 @@ describe("requests refused before pressing", () => {
     ["the notebook is replaced by another with its title", "notebook_changed", (l) => {
       l.whileAsking = () => void l.db.exec(`UPDATE Notebooks SET IsTrashed = 1 WHERE ExternalId = 'nb-test'; INSERT INTO Notebooks (ExternalId, Title) VALUES ('nb-2', '${NOTEBOOK}')`);
     }],
+    ["the same note syncs in during the dialog", "duplicate", (l) => {
+      l.whileAsking = () => void l.addNote({ id: "synced", notebook: "nb-test", content: richText(REQUEST.body), anchor: ROMANS });
+    }],
+    ["the notebook is recreated with the same internal ID during the dialog", "notebook_changed", (l) => {
+      l.whileAsking = () => void l.db.exec(`DELETE FROM Notebooks WHERE ExternalId = 'nb-test'; INSERT INTO Notebooks (ExternalId, Title) VALUES ('nb-test', '${NOTEBOOK}')`);
+    }],
+    ["the notebook's internal ID changes during the dialog", "notebook_changed", (l) => { l.whileAsking = () => void l.db.exec("UPDATE Notebooks SET ExternalId = 'nb-new' WHERE ExternalId = 'nb-test'"); }],
+    ["the notebook is renamed during the dialog", "notebook_missing", (l) => { l.whileAsking = () => void l.db.exec("UPDATE Notebooks SET Title = 'x' WHERE ExternalId = 'nb-test'"); }],
+    ["another notebook gets the same internal ID during the dialog", "notebook_ambiguous", (l) => { l.whileAsking = () => void l.db.exec("INSERT INTO Notebooks (ExternalId, Title) VALUES ('nb-test', 'Twin')"); }],
     ["the verse is stale", "panel_not_ready", (l) => { l.help = "New note on Romans 8:27"; }],
     ["text is selected", "panel_not_ready", (l) => { l.help = "New note on selected text"; }],
     ["two Notes panels are visible", "panel_not_ready", (l) => { l.panel = { newNoteButtons: 2 }; }],
@@ -161,9 +170,12 @@ describe("requests refused before pressing", () => {
 
   it.each([
     ["", "invalid_body"], ["x".repeat(501), "invalid_body"], ["two\nlines", "invalid_body"], ["tab\there", "invalid_body"],
-    ["two  spaces", "invalid_body"], ['say "yes"', "invalid_body"], ["God's word", "invalid_body"], ["see John 3:16", "invalid_body"],
+    ["two  spaces", "invalid_body"], ['say "yes"', "invalid_body"], ["God's word", "invalid_body"],
+    ["see John 3:16", "invalid_body"], ["see Romans 8", "invalid_body"], ["in 1 Cor 13", "invalid_body"], ["Rom. 8 says", "invalid_body"], ["Song of Solomon 2", "invalid_body"],
+    ["read romans 8", "invalid_body"], ["at 3:16", "invalid_body"], ["Really?!", "invalid_body"], ["a?b", "invalid_body"], ["a \u201d b", "invalid_body"], ["a\u201cb", "invalid_body"],
+    ["cafe\u0301", "invalid_body"], ["\u03bb\u03cc\u03b3\u03bf\u03c2", "invalid_body"], ["2 \u00d7 2", "invalid_body"], ["a \u2014 b", "invalid_body"], ["wait\u2026", "invalid_body"],
     ["wait...", "invalid_body"], ["a - b", "invalid_body"], ["a -- b", "invalid_body"], ["example.com", "invalid_body"], ["1. First", "invalid_body"],
-    ["- item", "invalid_body"], ["a (b)", "invalid_body"], ["a & b", "invalid_body"], ["really?", "invalid_body"], ["caf\u00e9", "invalid_body"], ["\u202eabc", "invalid_body"], [" padded", "invalid_body"],
+    ["- item", "invalid_body"], ["a (b)", "invalid_body"], ["a & b", "invalid_body"], ["\u202eabc", "invalid_body"], [" padded", "invalid_body"],
   ])("when the text is %j", async (body, code) => {
     expect(await create({ ...REQUEST, body })).toMatchObject({ result: "refused", code, requestId: null });
     expect(logos.approvals).toEqual([]);
@@ -176,6 +188,16 @@ describe("requests refused before pressing", () => {
     "LMCP-FQA-20261226-01 Long text check. Safe to delete. Symbols: !",
   ])("but not when the text is proven, such as %j", (body) => {
     expect(validate({ ...REQUEST, body }).body).toBe(body);
+  });
+
+  // Not yet seen in a live note. The checks while typing and after saving decide.
+  it.each([
+    "Why does Paul say this?", "God\u2019s love is the disciples\u2019 hope.", "\u201cIt is finished,\u201d he said.", "He asked: \u201cWho am I?\u201d",
+    "\u201c\u2018Follow me,\u2019 he said.\u201d", "Jos\u00e9 na\u00efvely wrote ag\u0101p\u0113.", "There is 1 God, so 5 of us agree in verse 28.",
+  ])("nor when it uses ordinary writing, such as %j", async (body) => {
+    expect(await create({ ...REQUEST, body })).toMatchObject({ result: "created" });
+    expect(logos.approvals[0].body).toBe(body);
+    expect(logos.db.prepare("SELECT ContentRichText AS c FROM Notes WHERE ExternalId = 'new-note'").get()).toEqual({ c: richText(body) });
   });
 
   it.each(["Romans 8", "Romans 8:28-30", "Romans 8:0", "Romans", "Hezekiah 1:1", "Tobit 1:1", "Romans 8:28; John 3:16"])(
@@ -217,6 +239,37 @@ describe("permission withdrawn while the request waits", () => {
   });
   it("finishes the note when the cancellation comes after the press", async () => {
     logos.afterPress = () => logos.cancel.abort();
+    expect(await create()).toMatchObject({ result: "created" });
+  });
+});
+
+describe("during the final preparation, after every look at Logos", () => {
+  const during = async (method: "saveBaseline" | "append", happens: () => void) => {
+    const real = Journal.prototype[method] as (...args: unknown[]) => void;
+    const spy = vi.spyOn(Journal.prototype, method).mockImplementation(function (this: Journal, ...args: unknown[]) {
+      real.apply(this, args);
+      if (method === "saveBaseline" || (args[0] as { state: string }).state === "armed") happens();
+    });
+    try {
+      return await create();
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  it.each([
+    ["the time runs out", "timeout", () => { logos.clock += 61_000; }],
+    ["the notebook is renamed", "notes_changed", () => void logos.db.exec("UPDATE Notebooks SET Title = 'x' WHERE ExternalId = 'nb-test'")],
+    ["the same note syncs in", "duplicate", () => void logos.addNote({ id: "synced", notebook: "nb-test", content: richText(REQUEST.body), anchor: ROMANS })],
+    ["writing is turned off", "disabled", () => { logos.settingsFault = new Stop("disabled", "off"); }],
+  ])("refuses when %s while the baseline is saved", async (_name, code, happens) => {
+    expect(await during("saveBaseline", happens)).toMatchObject({ result: "refused", code });
+    expect(logos.presses).toBe(0);
+    expect(states()).not.toContain("armed");
+  });
+  it("refuses, and blocks nothing, when the time runs out while arming", async () => {
+    expect(await during("append", () => { logos.clock += 61_000; })).toMatchObject({ result: "refused", code: "timeout" });
+    expect(logos.presses).toBe(0);
+    expect(states().slice(-2)).toEqual(["armed", "refused"]);
     expect(await create()).toMatchObject({ result: "created" });
   });
 });

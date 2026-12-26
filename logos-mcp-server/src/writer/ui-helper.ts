@@ -447,7 +447,10 @@ func readText(_ root: AXUIElement) -> String? {
 }
 
 func typeBody(_ logos: Logos, reference: String, notebook: String, body: String) -> [String: Any] {
-  guard body.unicodeScalars.allSatisfy({ (0x20...0x7e).contains($0.value) }), body.count <= 500 else {
+  // The caller's rule is stricter. This keeps out control characters and
+  // anything that one key event could not carry.
+  func allowed(_ v: UInt32) -> Bool { (0x20...0x7e).contains(v) || (0xc0...0x17e).contains(v) || [0x2018, 0x2019, 0x201c, 0x201d].contains(v) }
+  guard body.unicodeScalars.allSatisfy({ allowed($0.value) }), body.utf16.count <= 500 else {
     return ["ok": true, "typed": 0, "complete": false, "detail": "the text is not allowed"]
   }
   var row: AXUIElement?, links = [AXUIElement](), bodies = [AXUIElement]()

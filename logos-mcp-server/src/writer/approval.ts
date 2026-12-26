@@ -55,13 +55,15 @@ print(answer(failed != 0, response))
 #endif
 `;
 
+const RULE = "\u2500".repeat(12);
+
 /**
- * What the owner sees. The note's text sits between curly quotes, which the
+ * What the owner sees. The note's text sits alone between two lines, which the
  * text itself cannot contain, so it cannot pass for the tool's own words.
  */
 export function dialogText(request: ApprovalRequest, kind: DialogKind): string {
   return [`Notebook: ${request.notebook}`, `Verse: ${request.reference}`, "",
-    `Text of the note, ${request.body.length} characters:`, `\u201c${request.body}\u201d`, "", kind.note].join("\n");
+    `Text of the note, ${request.body.length} characters:`, RULE, request.body, RULE, "", kind.note].join("\n");
 }
 
 export function readAnswer(output: string, kind: Pick<DialogKind, "button">): Approval {

@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { formatCanonicalReference, parseLogosRawReference } from "../domain/logos-reference.js";
-import { parseReference, toLogosUrlRef } from "../services/reference-parser.js";
+import { parseReference, resolveBookName, toLogosUrlRef } from "../services/reference-parser.js";
 import type { Approval, ApprovalRequest } from "./approval.js";
 import { acquireLock, Journal, type RequestState } from "./journal.js";
 import { compare, hashBody, plainBody, soleReferenceAnchor, NotesDatabase, type Fingerprints, type NoteRow } from "./notes-snapshot.js";
@@ -59,20 +59,44 @@ const SAVE_WAIT_MS = 10_000;
 const POLL_MS = 250;
 const SETTLE_MS = 1_000;
 
-// Only text that live notes have shown Logos stores as typed. It turned a
-// straight quote into a curly one, and it links Bible references. Widen this
-// only after a live note proves the addition.
-const PROVEN_TEXT = /^(?=[A-Za-z])(?:[A-Za-z0-9 ]|[.,:!](?= |$)|(?<=[A-Za-z0-9])-(?=[A-Za-z0-9]))+$/;
+// Text that Logos is expected to store exactly as typed. It turned a straight
+// quote into a curly one, and it links Bible references. Symbols that can start
+// a list, a link or an autocorrection are left out. A wrong guess here cannot
+// pass: typing stops at the first difference, and the saved text must be exact.
+const LETTER = "A-Za-z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u017e";
+const ALLOWED_TEXT = new RegExp(
+  `^(?=[\\u201c\\u2018]{0,2}[${LETTER}])(?:[${LETTER}0-9 ]` +
+    `|[.,:!?](?=[\\u201d\\u2019]{0,2}(?: |$))` +
+    `|(?<=[${LETTER}0-9])-(?=[${LETTER}0-9])` +
+    `|(?<=^|[ \\u201c\\u2018])[\\u201c\\u2018](?=[${LETTER}0-9\\u201c\\u2018])` +
+    `|(?<=[${LETTER}0-9.,:!?\\u201d\\u2019])[\\u201d\\u2019])+$`,
+);
 export const TEXT_RULE =
-  "start with a letter and use only unaccented letters, digits, single spaces, hyphens inside words, and . , : ! at the end of a word";
+  "start with a letter or an opening quote, and use only letters (accented Latin ones too), digits, single spaces, hyphens inside words, " +
+  "the curly quotes \u201c \u201d \u2018 and apostrophe \u2019, and . , : ! ? at the end of a word";
+export const TEXT_EXCLUSIONS =
+  "Straight quotes and apostrophes are refused, because Logos changes them. So are Bible references such as John 3:16 or Romans 8, because Logos turns them into links";
+
+/** A book name followed by a number, which Logos would link. */
+function findBibleReference(body: string): string | null {
+  for (const [found, word] of body.matchAll(new RegExp(`([${LETTER}]+)[.]? ?[0-9]+`, "g"))) {
+    // In lower case, "is 1", "so 5" and "am 3" are ordinary words.
+    if (word.length < 3 && word === word.toLowerCase()) continue;
+    // The last word is enough: "1 Cor 13", "First Corinthians 13", "Song of Solomon 2".
+    if (resolveBookName(word) || (word.length > 2 && (resolveBookName(`1 ${word}`) || resolveBookName(`Song of ${word}`)))) return found;
+  }
+  return null;
+}
 
 /** Checks the request without touching anything, and names the verse as Logos does. */
 export function validate(request: CreateRequest): CreateRequest {
   const { notebook, body } = request;
   if (!body || body.length > MAX_BODY) throw new Stop("invalid_body", `The text must be 1 to ${MAX_BODY} characters.`);
-  if (!PROVEN_TEXT.test(body)) {
-    throw new Stop("invalid_body", `The text must be one paragraph and ${TEXT_RULE}. Logos rewrites some other text as it is typed.`);
+  if (!ALLOWED_TEXT.test(body) || body !== body.normalize("NFC")) {
+    throw new Stop("invalid_body", `The text must be one paragraph. It must ${TEXT_RULE}. ${TEXT_EXCLUSIONS}.`);
   }
+  const linked = findBibleReference(body);
+  if (linked) throw new Stop("invalid_body", `The text must not contain a Bible reference, such as "${linked}". Logos would turn it into a link.`);
   // Runs of spaces are easy to miss in the approval dialog.
   if (body.includes("  ")) throw new Stop("invalid_body", "The text must not contain two spaces in a row.");
   if (body !== body.trim()) throw new Stop("invalid_body", "The text must not start or end with a space.");
@@ -159,6 +183,11 @@ export interface Boundary {
   before: Fingerprints;
   target: { rowId: string; externalId: string; notes: number };
   inTime: () => void;
+  /**
+   * The last check of everything that can change without Logos's window
+   * showing it. Call it after all other preparation, right before the press.
+   */
+  lastLook: () => void;
 }
 
 /**
@@ -184,11 +213,14 @@ export async function approach(
   const db = new NotesDatabase(path);
 
   const found = db.notebook(notebook);
-  const recorded = journal.records().some((r) =>
-    r.state === "verified" && r.notebookId === found.externalId && r.reference === reference && r.bodyHash === hashBody(body));
-  if (recorded || db.hasNote(found.externalId, reference, body)) {
-    throw new Stop("duplicate", "This note was already created in that notebook.");
-  }
+  const requireNew = () => {
+    const recorded = journal.records().some((r) =>
+      r.state === "verified" && r.notebookId === found.externalId && r.reference === reference && r.bodyHash === hashBody(body));
+    if (recorded || db.hasNote(found.externalId, reference, body)) {
+      throw new Stop("duplicate", "This note was already created in that notebook.");
+    }
+  };
+  requireNew();
 
   // Waited for before the dialog, so an approval is not wasted on a refusal.
   const quietBy = deps.now() + QUIET_WAIT_MS;
@@ -225,7 +257,7 @@ export async function approach(
   const before = db.fingerprints();
   if (before.pendingSync > 0) throw new Stop("sync_pending", "Logos is still syncing earlier changes. Try again when it has finished.");
   const target = db.notebook(notebook);
-  if (target.externalId !== found.externalId) throw new Stop("notebook_changed", "The notebook changed while waiting for approval.");
+  if (target.rowId !== found.rowId || target.externalId !== found.externalId) throw new Stop("notebook_changed", "The notebook changed while waiting for approval.");
   // The button's help follows the open verse a moment late, so the first
   // reading may wait for it. The second must simply agree.
   const readyBy = deps.now() + PANEL_WAIT_MS;
@@ -242,11 +274,17 @@ export async function approach(
   const now = await requireLogos(requireStillWanted(request, deps), deps);
   if (now.app.pid !== app.pid || now.path !== path) throw new Stop("logos_restarted", "Logos was restarted or changed account during the run.");
   requirePanel(await ui.readPanel(notebook), notebook, target.notes, help);
-  // A note synced in since the first reading could be mistaken for the new one.
-  const changes = compare(before, db.fingerprints());
-  if (Object.values(changes).some((ids) => ids.length > 0)) throw new Stop("notes_changed", "Notes or notebooks changed just before New note would be pressed.");
-  inTime();
-  return { db, before, target, inTime };
+  const lastLook = () => {
+    requireStillWanted(request, deps);
+    // The same note may have synced in while the dialog was open.
+    requireNew();
+    // A note synced in since the first reading could be mistaken for the new
+    // one. This also covers the notebook's ID, title and state.
+    const changes = compare(before, db.fingerprints());
+    if (Object.values(changes).some((ids) => ids.length > 0)) throw new Stop("notes_changed", "Notes or notebooks changed just before New note would be pressed.");
+    inTime();
+  };
+  return { db, before, target, inTime, lastLook };
 }
 
 /** The checks a request must pass once it holds the lock. */
@@ -293,12 +331,14 @@ export async function createReferenceNote(input: CreateRequest, deps: WriterDeps
     requestId = randomUUID();
     journal.append({ requestId, state: "requested", notebook, reference, bodyHash: hashBody(body) });
 
-    const { db, before, target } = await approach(request, settings, journal, deps, session, (notebookId) =>
+    const { db, before, target, inTime, lastLook } = await approach(request, settings, journal, deps, session, (notebookId) =>
       journal!.append({ requestId: requestId!, state: "approved", notebookId }));
 
     journal.saveBaseline(requestId, before);
-    requireStillWanted(request, deps);
+    lastLook();
     record("armed");
+    // Writing that entry can be slow too. Nothing has been pressed yet.
+    inTime();
     mayExist = true;
     const press = await ui.pressNewNote({ help, notebook });
     if (press.outcome === "not_pressed") {
