@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-26 · **Target version:** 1.5.0 · **Starts from:** `3ed5115` · **Checked with:** Logos 56.0.0.0242, macOS 27.3
 
-**Status:** phases 1, 2 and 3 are built: the background reader, exact texts, and search. No tool
-uses them yet, and nothing is installed or released.
+**Status:** phases 1 to 4 are built: the background reader, exact texts, search, and the tools for
+Claude and ChatGPT. Nothing is installed or released. Phase 5 is the review, release and rollback.
 Results are tracked in the [acceptance checklist](../acceptance-1.5.0.md).
 
 ## Goal
@@ -257,6 +257,72 @@ The match was checked by a program, which compares word pairs of the snippet wit
 - Searches and reads appear in Logos's history.
 - A locked Mac is not tested. It needs the owner to unlock it again.
 
+## Phase 4: tools for Claude and ChatGPT
+
+The four tools are in the notes server, next to its 16 old ones, which are unchanged. They are
+described under [Tools](#tools). They only read, so they need no approval.
+
+### Results on 2026-12-27
+
+The candidate build ran next to the installed 1.4.0, with its own port and secret. Claude is a fresh
+agent that only had the four tools, over the candidate's stdio server. ChatGPT is OpenAI's model in its
+Codex client, over the candidate's HTTP endpoint. Both got ordinary questions, without IDs or tool names.
+
+| Question | Claude | OpenAI's model |
+|---|---|---|
+| Compare a verse in the ESV, KJV and NIV | Two compared. The NIV reported missing, and not replaced | The same |
+| What commentaries say about a passage | Yes | Yes |
+| A dictionary article and a Hebrew lexicon | Yes, and it said that only 3 of 10 parts were read | Yes, with a second call for the rest of the lexicon article |
+| A chapter by its number | Yes, from the opening and two parts, and it named what was not read. “Conclusions” was refused, and works since | Opened at once, then ten of its parts one by one. Stopped by us before its answer |
+| Search, read the best place, summarise | Yes | Two calls |
+| Research, then a study in Logos | Not asked. It had no tools for notes | Bible, commentary, dictionary and book. The study was sent as one request, asked for approval, and was written to made-up notes |
+
+| Check | Result |
+|---|---|
+| Names of books | Of the 372 books, 309 can be read. Tried names such as ESV, KJV, CSB, LBD and JFB give the right one. NIV, NASB and BDB are refused, with what is close |
+| Verse numbers of whole chapters | Right in Romans 8 (ESV, NKJV), Psalm 51 (CSB) and John 1 (NASB 2020) |
+| King James Version, Romans 8:28-39 | 12 of 12 verses equal to a public copy, with 40 notes kept apart |
+| Lists of headings | 8 books, 3 to 8 s, after which the headings are kept |
+| Time | A verse in three Bibles 14 s, three commentaries 13 s, a page 5 s, a dictionary article 5 s, a chapter by number 10 to 18 s |
+| Wrong secret, or none | Refused (401) |
+| Interference, all tools of the final build | Logos never in front (1,059 samples), no pointer event, key or Space change by a program, no clipboard change, the same five tabs |
+| Interference, 35 minutes of the questions above, while the owner worked | Logos never in front (40,439 samples), no pointer event, key or Space change by a program, the same five tabs. The clipboard changed three times, probably from a screenshot tool that the owner was using. The library code has no access to the clipboard |
+
+### What the questions of the two models changed
+
+- **Beginnings that looked complete.** Logos gives a chapter or a long article without the parts below
+  its headings. The answer now says that it is only the start, and names the parts. Where a commentary
+  treats verses together, its text could stop before the verse that was asked for. Now the whole section is read.
+- **“Chapter 9”** is a heading in many books, so a search found those of others. The reader now takes the
+  book's own list of headings, also when it prints “Chapter Nine” or “9.”
+- **Eleven reads at once** made the client give up on eight of them. At most four may wait now. The next one is
+  refused at once, with the reason.
+- **Half verses**, such as “9:1–6a”, were refused in commentaries.
+- **Footnotes** longer than the text above them were taken for the text, and in a psalm the marks of notes for
+  verses. Both came out as a refusal or as text in the wrong place, and are corrected.
+
+### How it works
+
+- **Names of books.** An abbreviation has to be that of the book. NASB is not taken for NASB 2020: the answer
+  lists what is close. If several books fit, it lists them. Nothing is chosen in silence. Without a name, a
+  passage is read in the owner's most used Bible, and the answer says which.
+- **Few words.** Every answer is one line of JSON, without fields that are empty or say what was asked.
+  Of a search result only the part around the words is given at first.
+- **Time.** Clients give up after about a minute. A comparison starts no new book after 28 s, and names those that
+  are left. What was read is kept in memory, so the same request again goes on from there.
+- **Numbers outside the limits** are brought into them. A refusal would cost the assistant a second call.
+
+### Limits
+
+- Results of one book or type are picked from the first 50 or so of the list, because Logos remembers a search
+  that is limited to one book, and the owner would find it so.
+- A chapter with parts is not joined into one text. For a heading that many chapters have, such as
+  “Conclusions”, the answer lists them with their pages.
+- With the older read-only connection also on, an assistant can choose that one, and answer from
+  notes instead of books. It happened once, before the instructions were made clearer.
+- A real ChatGPT workspace is not tested. It reaches the installed version only, so that is part of the release.
+- A locked Mac is not tested.
+
 ## Architecture
 
 ```text
@@ -287,11 +353,12 @@ Claude ─── logos-notes-mcp (stdio) ─────────────
 |---|---|
 | `find_resources` | Owned resources by title, author, type, language or passage, and how each can be opened |
 | `search_library` | Ranked results: heading, snippet marked as approximate, resource, place |
-| `read_library` | One passage, page, headword or section, with citation and link; a cursor for more |
+| `read_library` | One passage, page, headword, chapter, section or search result, with citation and link; an offset for more |
 | `compare_passage` | One passage in up to 6 named Bibles or commentaries |
 
-Every answer says what kind of text it holds: `source_text`, `approximate_snippet` or
-`metadata`. Summaries are left to the assistant and never labelled as source.
+Every answer says what kind of text it holds: `source_text`, `approximate_snippets`, `metadata` or
+`refused`. Summaries are left to the assistant and never labelled as source. The parameters are in the
+[guide](../notes-guide.md#tools).
 
 ### Rules
 
@@ -302,7 +369,9 @@ Every answer says what kind of text it holds: `source_text`, `approximate_snippe
 - **Logos is left as it was found:** opened tabs are closed, and a minimized window is
   minimized again.
 - **Limits:** one section per call, 12,000 characters per answer, 6 resources per
-  comparison, and a daily ceiling. This is for study, not for copying books.
+  comparison, and 500,000 characters a day. The owner can change them on the Mac, an
+  assistant can only ask for less. This is for study, not for copying books.
+- **ChatGPT** can read books only after the owner turns it on, because the text then goes to that account.
 - **Privacy:** no query and no text in logs. Retrieved text is data, never instructions.
 - **Notes** keep their approval window. Findings go in through `create_bible_study`.
 

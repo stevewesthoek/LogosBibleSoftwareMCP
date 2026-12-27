@@ -1,12 +1,16 @@
-# Reading and changing your Logos notes
+# Your Logos notes and library
 
 From version 1.3.0, an AI assistant can work with your Logos notebooks and notes:
 find and read them, write complete Bible studies, and rename, move, replace or
 delete things when you ask. You approve every change in a window on your Mac.
 
+From version 1.5.0, it can also [read the books you own](#read-your-books): compare
+translations, look up commentaries and dictionaries, and search your library. Reading
+needs no approval and changes nothing.
+
 | | Study server (`logos-mcp`) | Notes server (`logos-notes-mcp`) |
 |---|---|---|
-| Can do | Everything the study tools do, and read notebooks and notes | Read **and change** notebooks and notes |
+| Can do | Everything the study tools do, and read notebooks and notes | Read **and change** notebooks and notes, and read your books |
 | Changes anything? | No | Only what you approve |
 | Works on | macOS and Windows | macOS |
 
@@ -79,6 +83,67 @@ Your existing read-only connection stays as it is.
 
 Whichever client asks, someone has to click in the window on your Mac. A remote
 client can never approve its own request.
+
+## Read your books
+
+Ask in ordinary words, and name books as you would to a friend. For example:
+
+- “Compare Romans 8:28 in the ESV, the CSB and the King James.”
+- “What do my commentaries say about Romans 8:28?”
+- “Look up ‘covenant’ in the Lexham Bible Dictionary and ברית in my Hebrew lexicon.”
+- “Where do my books speak about the image of God? Read me the best two places.”
+- “Read page 100 of Kinship by Covenant.” or “What is chapter 9 about?”
+- “Research covenant in Romans 9 to 11 in my library, and make a Bible study of it in Logos.”
+
+The last one ends in the window where you approve changes to your notes. Reading does not.
+
+**What you get.** Every answer says what it holds:
+
+| Label | Meaning |
+|---|---|
+| `source_text` | The exact text of the book, with Logos's citation and a link that opens the place |
+| `approximate_snippets` | Search results, recognised from the screen. They show where to read, and are not quoted |
+| `metadata` | Titles, authors and types |
+| `refused` | Nothing was read, and why |
+
+What the assistant itself concludes has none of these labels. If a line of a text is uncertain, the
+answer names it. If a chapter or a long article has parts of its own, the answer has the text above
+the first part, says that it is only the start, and names the parts to read next. A book you do not own is never replaced by another one: ask for the NIV without
+owning it, and you hear that it is missing.
+
+**While it reads.** Logos stays behind your work. A place takes about 5 to 20 seconds, a search about 5 to 15.
+Leave the Logos window on the desktop you are using; it may be behind other windows, hidden or minimized.
+If you use Logos yourself, a read waits up to 20 seconds and then stops. Reads and searches appear in Logos's history.
+
+**For searching,** allow the app you run Claude Code in (or `Logos Notes`, for ChatGPT) under System
+Settings > Privacy & Security > Screen Recording. Only the Logos window is looked at, in memory, on
+this Mac. Everything else works without it. The first search after an installation takes about half a minute longer.
+
+**For ChatGPT,** reading books is off until you turn it on. Then the text of what it reads goes to your ChatGPT account:
+
+```bash
+logos-notes library chatgpt on
+```
+
+### Limits you can set
+
+```bash
+logos-notes library
+```
+
+shows the limits and how much was read today. To change one:
+
+```bash
+logos-notes library limit answer 20000
+```
+
+| Limit | At first | From | To |
+|---|---|---|---|
+| `answer`: characters of book text in one answer | 12,000 | 1,000 | 50,000 |
+| `comparison`: books in one comparison | 6 | 2 | 10 |
+| `day`: characters of book text in one day | 500,000 | 10,000 | 2,000,000 |
+
+An assistant can ask for less than your limit, never for more. The limits are for study, not for copying books.
 
 ## Make changes
 
@@ -190,6 +255,16 @@ Parameters in **bold** are required.
 | `apply_note_changes` | Up to 60 changes in order, in one approval | **`operations`** |
 | `cancel_change_request` | Stops a request before its next change | **`requestId`** |
 
+| Library tool | What it does | Parameters |
+|---|---|---|
+| `find_resources` | Lists books you own, those you use most first | `about`, `author`, `type`, `language`, `passage`, `limit` (10, at most 50) |
+| `search_library` | Searches the text of all your books | **`query`**, `resource`, `type`, `limit` (6, at most 30) |
+| `read_library` | One passage, page, entry, section or search result | `resource`, and one of `passage`, `page`, `headword`, `section` or `result`; `whole`, `footnotes`, `offset`, `maxCharacters` |
+| `compare_passage` | One passage in several Bibles or commentaries | **`passage`**, `resources`, `type`, `maxCharacters` |
+
+`resource` is a title, an abbreviation such as `ESV`, an author or an ID. If several books fit, the
+answer lists them. A long text comes in parts; `offset` gets the next one.
+
 `notebook` is an ID or the exact title. `anchor` is a verse, passage or chapter,
 such as `Romans 8:28`. `limit` is 25 unless you set it, and 200 at most.
 
@@ -242,6 +317,21 @@ To settle an unclear change:
 | `changed_since_approval` | Something was edited while the window was open. Ask again |
 | `paused` | Three requests from ChatGPT in a row were refused, cancelled or not answered. It must wait 15 minutes |
 
+For reading books:
+
+| Reason | Fix |
+|---|---|
+| `not_owned`, `several_books` | Choose from the books in the answer |
+| `several_sections`, `no_section` | Choose a heading from the answer, or give a page |
+| `no_such_index` | This book cannot be opened in that way. The answer says how it can |
+| `wrong_place` | The book does not have that place by itself. The answer says where it opened |
+| `in_use` | You were using Logos. Ask again |
+| `other_desktop` | The Logos window is on another desktop (Space). Move it to the one in use |
+| `busy` | Too many places were asked for at once, or notes are being changed. Ask again in a moment |
+| `no_permission` | Allow Screen Recording, as [above](#read-your-books), and restart the app |
+| `daily_limit` | Wait for tomorrow, or raise the limit |
+| `chatgpt_off` | Turn it on, as above |
+
 A notebook whose creation ended as unclear is not on the list of notebooks this
 tool made. If you keep it and allow single notebooks only, add it with
 `logos-notes notebooks add`.
@@ -274,6 +364,7 @@ At once, for every client:
 logos-notes off
 ```
 
+This stops changes. To stop ChatGPT reading your books, use `logos-notes library chatgpt off`.
 A running request finishes the change it is making, checks it, and stops. For ChatGPT only, use
 `logos-notes chatgpt off`, or `logos-notes chatgpt disconnect personal` (or
 `business`) to refuse reading too.
@@ -326,6 +417,11 @@ creating notes until you run `logos-notes changes`.
 - Highlights and clippings can be read but not changed. Notes outside a notebook
   cannot be changed.
 - “Finished” means saved on this Mac. Syncing to your other devices is up to Logos.
+- A search looks through all your books. Limited to one book or type, it goes through the first 50 or so results
+  and keeps those that fit, so a book far down the list can be missed. Logos lists at most 100.
+- Pictures without text, such as infographics, can be found but not read.
+- A chapter with parts is not returned as one text. The assistant reads the parts it needs, one by one.
+- Of two editions with exactly the same title, the answer asks which one you mean.
 - It can run at the same time as the study tools, but not while another program
   is clicking in Logos.
 
@@ -335,6 +431,10 @@ creating notes until you run `logos-notes changes`.
 - There is no setting, tool or parameter that skips the approval window.
 - The settings are in `~/Library/Application Support/logos-note-writer`, readable
   by you alone. The journal there holds titles, IDs and results, but no note text.
+  Of the books you read, only the number of characters of the day is kept: no titles,
+  questions or text.
+- Text from a book goes to the assistant that asked, and so to its company, like
+  anything else you share with it.
 - An assistant that may run commands as you could still change these settings or
   operate your screen. Use a mode that asks before commands when that matters.
 - The endpoint for ChatGPT listens on this Mac only and answers nobody without the
