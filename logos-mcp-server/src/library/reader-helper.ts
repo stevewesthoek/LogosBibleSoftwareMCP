@@ -20,6 +20,7 @@ Thread.detachNewThread { while true { if getppid() == 1 { cleanUp(); letGo(); ex
 let printTitle = "Print/Export"
 func printWindow() -> AXUIElement? { windows().first { string($0, "AXTitle") == printTitle } }
 func closePrint(_ window: AXUIElement) {
+  guard !locked() else { return }
   if let button = attribute(window, "AXCloseButton") { _ = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) }
 }
 func onDesktop(_ window: AXUIElement = mainWindow()) -> Bool {
@@ -35,8 +36,6 @@ func elsewhere() -> Never {
   answer(["outcome": "elsewhere", "detail": "Logos has no window on the desktop in use"])
 }
 func requireWindow() { if windows().isEmpty { elsewhere() } }
-/** Whether the screen is locked. macOS then keeps windows from being drawn, and nothing says how Logos answers. */
-func locked() -> Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
 /** Everything in the Print/Export window, without the rows of its long list of sections and the text on its pages. */
 func parts(_ window: AXUIElement) -> [AXUIElement] {
   var stack = [window], found: [AXUIElement] = []
@@ -240,7 +239,6 @@ switch command {
 case "open":
   let link = value("link")
   guard background, link.range(of: "^(logosres:[^;]+|logos4:Search;kind=Books;q=[^;]+$)", options: .regularExpression) != nil, let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link is not one to a book or a search") }
-  if locked() { answer(["outcome": "locked", "detail": "the Mac is locked"]) }
   requireWindow()
   let main = mainWindow()
   let away = logos.isHidden ? "hidden" : attribute(main, "AXMinimized") as? Bool == true ? "minimized" : ""
@@ -249,7 +247,7 @@ case "open":
   requireFront()
   if away == "minimized" {
     // The link would bring the window back on its own desktop. If that is another one, it is put away again and no link is sent.
-    cleanUp = { if !inFront() { _ = AXUIElementSetAttributeValue(main, "AXMinimized" as CFString, kCFBooleanTrue) } }
+    cleanUp = { if !locked() && !inFront() { _ = AXUIElementSetAttributeValue(main, "AXMinimized" as CFString, kCFBooleanTrue) } }
     _ = AXUIElementSetAttributeValue(main, "AXMinimized" as CFString, kCFBooleanFalse)
     if wait(2, { onDesktop(main) ? true : nil }) == nil { elsewhere() }
   }
@@ -347,6 +345,7 @@ case "headings":
 // Leaves Logos as it was: without the tab that was opened, and out of sight if it was.
 case "close":
   requireWindow()
+  requireFront()
   let before = value("tabs").split(separator: ";").map(String.init), away = value("away"), mine = input["mine"] ?? ""
   if mine.isEmpty, let window = printWindow() { closePrint(window); pause(0.25) }
   let tabs = closeButtons()
@@ -355,6 +354,7 @@ case "close":
   // Once the owner has been in Logos, only the tab at exactly the remembered place is closed. Until then, it is the one that was not there before.
   let added = zip(tabs, places(tabs)).filter { mine.isEmpty ? !before.contains($0.1) : $0.1 == mine }.map { $0.0 }
   if mine.isEmpty ? tabs.count > before.count : !added.isEmpty {
+    requireFront()
     guard tabs.count == before.count + 1, added.count == 1, pressed(added[0]) else { fail("the opened tab could not be told from the others") }
     guard wait(3, { closeButtons().count == before.count ? true : nil }) != nil else { fail("the opened tab did not close") }
   } else if tabs.count > before.count { fail("the opened tab could not be told from the others") }

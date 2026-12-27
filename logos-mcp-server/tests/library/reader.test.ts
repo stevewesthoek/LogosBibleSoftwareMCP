@@ -9,6 +9,7 @@ import { READER_SOURCE } from "../../src/library/reader-helper.js";
 import type { Sheet } from "../../src/library/text.js";
 import { acquireForChange, acquireLock, READING_LOCK } from "../../src/writer/journal.js";
 import { buildSwift } from "../../src/writer/swift-build.js";
+import { Stop } from "../../src/writer/types.js";
 import { sheet } from "./sheets.js";
 
 const canBuild = process.platform === "darwin" && existsSync("/usr/bin/swiftc");
@@ -17,14 +18,13 @@ const CITATION = "The Test Bible. (2020). Press.";
 const VERSE: Parameters<typeof sheet>[0] = [[["28 ", 9], ["And we know", 12]]];
 const PAGE = sheet(VERSE, CITATION);
 const TABS = "10,43;150,43", MINE = "290,43";
-const LATE = `close ${TABS} only ${MINE}`;
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-reader-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A Logos that answers like the helper, and remembers what it was asked. */
-function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Sheet[]; contents: object; newTab: boolean; confirmed: boolean | "there"; away: string; late: boolean; answers: Record<string, HelperReply[]> }> = {}) {
+function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Sheet[]; contents: object; newTab: boolean; confirmed: boolean | "there"; away: string; late: boolean; type: string; answers: Record<string, HelperReply[]> }> = {}) {
   const logos = { place: "Romans 8:28", sheets: [PAGE], newTab: true, confirmed: true, away: "", late: false, answers: {} as Record<string, HelperReply[]>, ...change };
   const steps: string[] = [], reads: object[] = [];
   let clock = 0;
@@ -43,7 +43,7 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Shee
     searcher: async () => ({ outcome: "not_done", detail: "no search here" }),
     watch: () => async (later) => (later && logos.late) || logos.confirmed,
     library: () => new Map([
-      ["LLS:TEST", { title: "The Test Bible (TB)", type: "text.monograph.bible", authors: "" }],
+      ["LLS:TEST", { title: "The Test Bible (TB)", type: change.type ?? "text.monograph.bible", authors: "" }],
       ["LLS:TEST2", { title: "The Second Test Bible", type: "text.monograph.bible", authors: "" }],
       ["LLS:DICT", { title: "Smith’s Dictionary", type: "text.monograph.encyclopedia", authors: "Smith, A. B." }],
     ]),
@@ -125,6 +125,10 @@ describe("reading a book", () => {
     const { reader, steps } = fakeLogos({ away: "minimized" });
     expect(await reader.read("LLS:TEST", PASSAGE)).toMatchObject({ resourceId: "LLS:TEST", place: "Romans 8:28", link: "logosres:LLS%3ATEST;ref=bible.Ro8.28", text: "28\u00a0And we know", verses: [{ chapter: 8, verse: 28, text: "And we know" }], citation: CITATION, identifiedBy: "citation", pages: { read: 1, total: 1 }, tidied: true });
     expect(steps).toEqual(["open", "tab", "read", `close ${TABS} minimized`]);
+  });
+  it.each(["text.bible", "text.bible.interlinear"])("checks printed verses and range identity for %s", async (type) => {
+    expect(await fakeLogos({ type }).reader.read("LLS:TEST", PASSAGE)).toMatchObject({ verses: [{ verse: 28 }] });
+    expect(await code(() => fakeLogos({ type, place: "Romans 8:26–30" }).reader.read("LLS:TEST", PASSAGE))).toBe("wrong_place");
   });
   it("reads the longer passage in which another book treats this one, and says so", async () => {
     const other = sheet([[["On these verses together", 12]]], "Smith’s Dictionary. (2020). Press.");
@@ -247,17 +251,15 @@ describe("a chapter", () => {
 });
 
 describe("a reader that was ended halfway", () => {
-  it("leaves where its tab is, and not which book, for the next to close", async () => {
+  it("keeps recovery metadata but never closes a replacement tab based on geometry", async () => {
     const first = fakeLogos({ answers: { close: Array(9).fill({ outcome: "not_done", detail: "the program was ended" }) } }), file = join(dir, "library-tab.json");
     await first.reader.read("LLS:TEST", PASSAGE);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([{ tabs: TABS, mine: MINE, away: "", at: expect.any(Number) }]);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const next = fakeLogos();
-    expect(await next.reader.tidy()).toBe(true);
-    expect(next.steps).toEqual([LATE]);
+    expect((await next.reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    expect(next.steps).toEqual(["open", "tab", "read", `close ${TABS}`]);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
-    expect(await next.reader.tidy()).toBe(true);
-    expect(next.steps).toHaveLength(1);
   });
   it("does not close what is by now more likely a tab of the owner's", async () => {
     writeFileSync(join(dir, "library-tab.json"), JSON.stringify([{ tabs: TABS, mine: MINE, away: "", at: -700_000 }]));
@@ -283,23 +285,23 @@ describe("the owner comes first", () => {
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
     expect(new Set(steps)).toEqual(new Set(["open"]));
   });
-  it("stops when they come to Logos during a read, and then closes only its own tab", async () => {
+  it("stops cleanup when the owner has taken over Logos", async () => {
     const { reader, steps } = fakeLogos({ away: "minimized", answers: { read: [IN_USE], close: [IN_USE] } });
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
-    expect(steps).toEqual(["open", "tab", "read", LATE, LATE]);
+    expect(steps).toEqual(["open", "tab", "read"]);
   });
-  it.each([[true, [LATE]], [false, []]])("knows its own tab when they come right after it opened (in the history: %s)", async (confirmed, closing) => {
+  it.each([true, false])("leaves tabs alone after an owner interruption (confirmed in history: %s)", async (confirmed) => {
     const { reader, steps } = fakeLogos({ confirmed, answers: { tab: [{ outcome: "done", detail: "", added: 1, mine: MINE, ownerThere: true }], read: [IN_USE] } });
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
-    expect(steps).toEqual(["open", "tab", "read", ...closing]);
+    expect(steps).toEqual(["open", "tab", "read"]);
   });
-  it("closes its tab before the next read when they stay long", async () => {
+  it("reports deferred cleanup but starts the next read without touching the old tab", async () => {
     const answers: Record<string, HelperReply[]> = { read: [IN_USE], close: Array(100).fill(IN_USE) }, { reader, steps } = fakeLogos({ answers });
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
     delete answers.close;
     steps.length = 0;
-    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
-    expect(steps).toEqual([LATE, "open", "tab", "read", `close ${TABS}`]);
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    expect(steps).toEqual(["open", "tab", "read", `close ${TABS}`]);
   });
   it("does not go back in a tab of the owner's after they have been there", async () => {
     const { reader, steps } = fakeLogos({ newTab: false, answers: { read: [IN_USE] } });
@@ -315,12 +317,22 @@ describe("the owner comes first", () => {
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("other_desktop");
     expect(steps).toEqual(["open"]);
   });
-  it("closes its tab when the owner is back on the desktop of Logos", async () => {
+  it("does not try to close a tab after the active Space changed", async () => {
     const { reader, steps } = fakeLogos({ answers: { read: [ELSEWHERE], close: [ELSEWHERE, ELSEWHERE] } });
-    for (let i = 0; i < 2; i++) expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("other_desktop");
-    expect(steps).toEqual(["open", "tab", "read", LATE, LATE]);
-    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
-    expect(steps.slice(5)).toEqual([LATE, "open", "tab", "read", `close ${TABS}`]);
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("other_desktop");
+    expect(steps).toEqual(["open", "tab", "read"]);
+  });
+  it("does not start another open when the request expires during an owner wait", async () => {
+    const { reader, steps } = fakeLogos({ answers: { open: [IN_USE] } });
+    const beforeOpen = () => { if (steps.length) throw new Stop("no_time", "Expired"); };
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE, { beforeOpen }))).toBe("no_time");
+    expect(steps).toEqual(["open"]);
+  });
+  it("leaves the tab alone when the screen locks during a read", async () => {
+    const locked = { outcome: "locked", detail: "the Mac is locked" };
+    const { reader, steps } = fakeLogos({ answers: { read: [locked] } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("mac_locked");
+    expect(steps).toEqual(["open", "tab", "read"]);
   });
 });
 

@@ -3,7 +3,7 @@
  * library. It answers on standard output, finds Logos, and sends events to
  * Logos alone, without the owner's pointer, keyboard, clipboard or front app.
  */
-const control = (gate: string) => String.raw`
+const control = (gate: string, sessionGate = "", actionGate = "") => String.raw`
 import AppKit
 import ApplicationServices
 
@@ -33,7 +33,7 @@ func fail(_ detail: String) -> Never {
 
 guard let input = try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: String],
       let command = input["command"] else { fail("the request could not be read") }
-deadline += Double(input["text"]?.utf16.count ?? 0) * 0.015
+${sessionGate}deadline += Double(input["text"]?.utf16.count ?? 0) * 0.015
 func value(_ key: String) -> String {
   guard let v = input[key] else { fail("the request has no \(key)") }
   return v
@@ -125,7 +125,7 @@ if command == "activate" {
 /** Whether Logos may be operated now: in front in one mode, and left alone by the owner in the other. */
 func mayAct() -> Bool { inFront() != background }
 func requireFront() {
-  if mayAct() { return }
+${actionGate}  if mayAct() { return }
   // Once something may have changed, finishing is safer than stopping halfway. The database decides.
   if background && changed { return }
   inUse = background
@@ -241,7 +241,14 @@ func press(_ key: CGKeyCode, changes: Bool = false) {
 /** For the helper that changes notes: it does nothing at all at the wrong moment. */
 export const CONTROL = control("requireFront()");
 /** For the helper that reads: seeing which tab is its own changes nothing, so that is also done while the owner is in Logos. */
-export const READING_CONTROL = control(`if command != "tab" { requireFront() }`);
+export const READING_CONTROL = control(`if command != "tab" { requireFront() }`, `
+func locked() -> Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
+func requireUnlocked() {
+  if locked() { answer(["outcome": "locked", "detail": "the Mac is locked"]) }
+}
+requireUnlocked()
+if command == "session" { answer(["outcome": "done", "detail": ""]) }
+`, "  requireUnlocked()\n");
 
 export const WINDOWS = String.raw`func windows() -> [AXUIElement] { attribute(app, "AXWindows") as? [AXUIElement] ?? [] }
 func mainWindow() -> AXUIElement {

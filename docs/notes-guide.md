@@ -115,7 +115,7 @@ owning it, and you hear that it is missing.
 - A search that did not look through every result has `partial`, with how many it did look at. Limited to one book
   or type, it never claims that there is nothing.
 - A chapter or long article with parts of its own comes as the text above the first part, with `onlyTheStart` and
-  the names of the `parts` to read next, each as “Chapter 9 > Conclusions”.
+  the names of the `parts` to read next. Use the full path given, such as “Chapter 9 > Methods > Conclusions”.
 - `unread`, `stopsAt` and `partsUnknown` say that pages or verses are missing, or that Logos did not list the parts.
 - `footnotesLeftOut` is the number of footnotes. Ask for them if you want them. `within` is the chapter that a part belongs to.
 
@@ -123,6 +123,7 @@ owning it, and you hear that it is missing.
 Leave the Logos window on the desktop you are using; it may be behind other windows, hidden or minimized.
 If you use Logos yourself, a read waits up to 10 seconds and then stops. Reads and searches appear in Logos's history.
 Reading a whole chapter with many parts takes some minutes, because each part is a read of its own.
+If the Mac locks or you take over Logos during a read, the reader leaves uncertain tabs alone. When you resume, close any Print/Export window or tab you recognize as left by the read, then try again.
 
 **For searching,** allow the app you run Claude Code in (or `Logos Notes`, for ChatGPT) under System
 Settings > Privacy & Security > Screen Recording. Only the Logos window is looked at, in memory, on
@@ -338,12 +339,13 @@ For reading books:
 | `no_time` | The answer would have come too late. Ask the same again: what was found is kept |
 | `not_read` | Logos did not show the text. Ask again |
 | `wrong_book`, `wrong_text` | What Logos showed was not certainly what was asked for, so it is not given. Open the link |
+| `no_citation` | Logos did not supply a citation for this text. Open the book in Logos and check the place there |
 | `bad_passage`, `unclear_place`, `unclear_book`, `too_wide`, `too_many` | The question has to be more exact. The answer says how |
 | `smart_search` | Set the search panel in Logos to **Precise** |
 | `mac_locked` | Unlock the Mac |
 | `no_such_index` | This book cannot be opened in that way. The answer says how it can |
-| `wrong_place` | The book does not have that place by itself. The answer says where it opened |
-| `in_use` | You were using Logos. Ask again. If a tab of the reader stayed open, the next read closes it |
+| `wrong_place` | The place that opened could not be verified. Give the exact heading, page or passage |
+| `in_use` | Finish using Logos, check for any leftover Print/Export window or tab, then ask again |
 | `other_desktop` | The Logos window is on another desktop (Space). Move it to the one in use |
 | `busy` | Too many places were asked for at once, or notes are being changed. Ask again in a moment |
 | `no_permission` | Allow Screen Recording, as [above](#read-your-books), and restart the app |
@@ -432,8 +434,7 @@ creating notes until you run `logos-notes changes`.
 
 - macOS only, with one Logos account and one Logos window.
 - Someone must be at the Mac to approve. They can keep using it, except for Logos.
-- The Logos window must be open on the desktop in use. Other desktops, full-screen
-  apps and a locked Mac were not tested.
+- The Logos window must be open on the desktop in use. The library tools refuse while the Mac reports a locked session. Qualification of the real lock screen is pending.
 - Working in the background relies on a macOS function that Apple does not document.
   A macOS update can end it. The tool then stops and says so, and the foreground
   remains.

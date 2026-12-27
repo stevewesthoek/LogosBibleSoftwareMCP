@@ -57,7 +57,7 @@ function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: Ret
     watch: (target: HistoryTarget) => async () => target.kind === "search" || (target.kind === "resource" && (change.opened ?? ["LLS:DICT"]).includes(target.resourceId)),
     library: () => new Map([
       ["LLS:HAND", { title: "The Test Handbook", type: "text.monograph", authors: "" }],
-      ["LLS:DICT", { title: "The Test Dictionary", type: "text.monograph.dictionary", authors: "" }],
+      ["LLS:DICT", { title: "The Test Dictionary", type: "text.monograph.dictionary", authors: "", headword: true }],
       ["LLS:BIBLE", { title: "The Test Bible", type: "text.monograph.bible", authors: "" }],
       ["LLS:ONE", { title: "Letters", type: "text.monograph", authors: "" }],
       ["LLS:TWO", { title: "Letters", type: "text.monograph", authors: "" }],
@@ -144,6 +144,11 @@ describe("the source text at a result", () => {
       expect(await reader.readResult("ships", (await reader.search("ships")).results[1])).toMatchObject({ place, link: `logosres:LLS%3ADICT;${link}`, linkOpens: "place" });
     }
   });
+  it("uses a book-only link for an unsupported search location", async () => {
+    const place = "Volume 2, Page 7", { reader } = fakeLogos({ place });
+    const [, result] = (await reader.search("ships")).results;
+    expect(await reader.readResult("ships", result)).toMatchObject({ place, link: "logosres:LLS%3ADICT", linkOpens: "book" });
+  });
 
   it("keeps the place of the list when Logos names the verse before a chapter, and numbers the verses by it", async () => {
     const { reader } = fakeLogos({ place: "Exodus 32:35", opened: ["LLS:BIBLE"], text: sheet([[["33 ", 24], ["Bread was baked.", 12]], [["2 ", 9], ["Olives were picked.", 12]]], "The Test Bible. (2020). Press.") });
@@ -185,15 +190,15 @@ describe("the source text at a result", () => {
     expect(await reader.readResult("ships", (await reader.search("ships")).results[1])).toMatchObject({ matched: false, context: "Something else." });
   });
 
-  it("closes both of its tabs later when the owner comes to Logos halfway", async () => {
+  it("leaves both interrupted tabs alone when the owner comes to Logos halfway", async () => {
     const answers: Record<string, HelperReply[]> = {}, { reader, steps } = fakeLogos({ answers });
     const { results } = await reader.search("ships");
     Object.assign(answers, { read: [IN_USE], close: Array(200).fill(IN_USE) });
     expect(await failing(reader.readResult("ships", results[1]))).toBe("in_use");
     delete answers.close;
     steps.length = 0;
-    await reader.search("ships");
-    expect(steps.slice(0, 3)).toEqual([`close all but not ${BOOK}`, `close all but not ${SEARCH}`, "open"]);
+    expect(await reader.search("ships")).toMatchObject({ tidied: false });
+    expect(steps.slice(0, 3)).toEqual(["open", "tab", "results"]);
   });
 });
 
