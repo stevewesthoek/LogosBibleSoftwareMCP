@@ -1,6 +1,6 @@
 # Acceptance checklist 1.5.0
 
-**Last updated:** 2026-12-26, after phase 1, the background reader. See the
+**Last updated:** 2026-12-27, after phase 1, the background reader. See the
 [design](design/2026-12-26-library-intelligence.md#phase-1-the-background-reader).
 
 PASS means that the finished tool did it, or that the item needs no tool. A probe, or the
@@ -18,17 +18,17 @@ reader without its tools, counts as PARTIAL at most.
 | 8 | Dictionary or lexicon | PARTIAL | Reader: one dictionary, one Hebrew lexicon. Hebrew without vowel points is refused |
 | 9 | Research over several resources | NOT TESTED | |
 | 10 | Exact citations and places | PARTIAL | Logos's citation and location were read. Direct links not checked |
-| 11 | No silent substitution | PARTIAL | The reader checks the place and the book, and returned no wrong text in 65 reads |
+| 11 | No silent substitution | PARTIAL | The reader checks the place and the book, and returned no wrong text in two runs of 50. One repeated passage differed from its first read, not explained |
 | 12 | No mouse movement | PARTIAL | 50 reads: 0 pointer events from programs. To be repeated with the tools |
 | 13 | No clipboard changes | PARTIAL | 50 reads: none. To be repeated with the tools |
-| 14 | No change of the front app | PARTIAL | 50 reads: Logos never in front. Another Space is not tested |
-| 15 | No interference with normal use | PARTIAL | Tabs are closed and a minimized Logos is minimized again. The owner clicking in Logos during a read is only covered by unit tests |
+| 14 | No change of the front app | PARTIAL | 50 reads: Logos never in front. On another Space, and with the owner clicking: only by their own clicks |
+| 15 | No interference with normal use | PARTIAL | Tabs are closed and a minimized Logos is minimized again. Checked with the owner clicking in Logos and switching Space. A locked Mac is not tested |
 | 16 | ChatGPT Business | NOT TESTED | |
 | 17 | Claude | NOT TESTED | |
 | 18 | Notes keep working | NOT TESTED | They now wait up to 30 s for a read. Unit tests pass, and the notes helper is unchanged. No live change was made |
 | 19 | Authentication and privacy | NOT TESTED | Design only |
 | 20 | Performance | PARTIAL | 4.3 to 11.4 s for each read |
-| 21 | Regression tests | PARTIAL | All 763 tests pass with the reader. To be repeated with the 1.5.0 package |
+| 21 | Regression tests | PARTIAL | All 770 tests pass with the reader. To be repeated with the 1.5.0 package |
 | 22 | Installation and rollback | NOT TESTED | |
 | 23 | Repository documents | PARTIAL | Design, checklist and permission. The guide follows with the tools |
 | 24 | Brain runbook | NOT TESTED | Changes when something is installed |

@@ -73,7 +73,7 @@ The code is in `logos-mcp-server/src/library/`. One read opens the link, sends C
 Logos alone, reads the preview, closes it, and puts Logos back. It returns nothing until
 the place, and the book, are confirmed.
 
-**50 reads in a row, on 2026-12-26**, in nine books: Logos open behind other windows (36 reads),
+**First 50 reads in a row, on 2026-12-26**, in nine books: Logos open behind other windows (36 reads),
 hidden (2) and minimized (12).
 
 | Check | Result |
@@ -92,8 +92,31 @@ stricter check gave 12 right places and 3 refusals. In the first ten of them the
 twice saw the pointer in a new place without a mouse event, while the owner was using the mouse
 and with 0 events from programs.
 
-**Not tested:** Logos on another Space, a locked Mac, and the owner clicking in Logos during a
-read. The last one is only covered by unit tests. These need the owner's hands.
+**Check with the owner at the Mac, on 2026-12-27.** They switched Space and clicked in Logos
+while the reader worked, and an observer noted every front app and Space change.
+
+| Situation | Result |
+|---|---|
+| Logos open, owner on another Space | Refused in about 0.1 s, with the reason. Nothing moved |
+| Logos minimized, owner on another Space | Refused in about 2 s. Logos stayed minimized, no tab was opened |
+| Owner leaves the Space during a read | The text was returned. The tab was closed by the next read, after the owner came back |
+| Owner clicks in Logos during a read | Refused. The reader's tab was closed after they left; when they stayed longer than 20 s, by the next read |
+| Owner clicks in Logos right after a book opened | The same |
+| Logos in front | Only by the owner's own clicks, at most 0.1 s before |
+| Space changes | Only the owner's own |
+
+Earlier tries on the same evening showed four gaps, which were fixed before these results: a wrong
+reason on another Space, a tab left open after reading a minimized Logos from another Space, a tab left open
+after the owner resized the window, and one after they clicked right after a book opened.
+
+**The same 50 reads again with the final code** gave the same result: 44 right places, 6 clear
+refusals, the same five tabs after every read, Logos never in front (7,363 samples), no pointer event from
+programs and no clipboard change. The median was 4.9 s with the window open and 7.4 s from minimized.
+Of the 23 places that were read again, 22 gave the same text. One Bible passage had the same length
+but not the same text as its first read. This did not happen again in 6 more reads, and is not
+explained. Phase 2 has to settle it when it compares texts exactly.
+
+**Not tested:** a locked Mac.
 
 ### How it works
 
@@ -112,12 +135,19 @@ read. The last one is only covered by unit tests. These need the owner's hands.
   bar. The pointer does not move. The click never goes to the title bar: a click there moved
   the Logos window once while the owner was moving the mouse.
 - **The owner comes first.** While Logos is in front, a read waits up to 20 s and then gives
-  up. If the owner comes to Logos during a read, it stops, and tidies up before the next one.
+  up. If the owner comes to Logos during a read, it stops. From then on it closes only its own
+  tab, at exactly the place where it opened, and touches nothing else: it does not press Back,
+  and does not minimize Logos again. If the tab is not certainly its own, it stays open.
+- **Another Space.** macOS hides the windows of another Space from the reader. It then refuses,
+  and does not fetch Logos. A minimized window comes back on its own Space, so that is checked
+  before the link is sent.
 - **The lock** is shared with changes to notes. A read waits for a change. A change waits up
   to 30 s for a read, and is still refused at once while another change runs.
 
 ### What the owner can notice
 
+- When they come to Logos during a read, the book's tab can stay open until the next read. A book
+  that was already open in their own tab stays at the place that was read.
 - A book that was already open in a tab becomes the active tab of its panel.
 - Reads appear in Logos's history.
 - A minimized or hidden Logos window shows behind the other windows for some seconds.
@@ -130,8 +160,8 @@ read. The last one is only covered by unit tests. These need the owner's hands.
   the test suite was also running. 12 more reads of that book were right. The same request can be repeated.
 - The Hebrew lexicon opens at the pointed headword, so a request without vowel points is
   refused, with the pointed form in the answer. Phase 2 has to solve this.
-- The window must be on the desktop in use. On another Space the read is meant to be
-  refused; this was not tried.
+- The Logos window must be on the Space in use. It can be behind other windows, minimized or hidden.
+- Once, Logos did not answer Command-P, and the read was refused. The next 15 reads were right.
 
 ## Architecture
 
