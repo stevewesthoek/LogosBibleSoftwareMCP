@@ -554,12 +554,15 @@ export class Library {
       if (!found?.own.length) found = await this.findHeading(book, words, [], track);
     }
     const { list, own } = found!, id = this.keepSearch(list.query, own, new Set([book.resourceId]));
+    // An exhaustive lookup of a longer catalogue title cannot rule out other
+    // titles that match the original request, especially a chapter number.
+    const originalComplete = isWhole(list) && inFigures(searchedFor(list)) === inFigures(words);
     const choice = (results: SearchResult[]) => results.sort((a, b) => pageOf(a) - pageOf(b)).slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) }));
     if (!own.length && listed.list.length) throw new Unclear("no_section", `“${book.title}” has no heading “${heading}” that can be opened. Its highest headings are in choices. Ask for one of them, or give a page.${listed.complete ? "" : " There was no time to list all of them."}${firstOf(highest(listed.list), PARTS)}`, highest(listed.list).slice(0, PARTS).map(({ title }) => ({ section: title })));
-    if (!own.length) throw new Stop("no_section", `${isWhole(list) ? "No" : "Among the results that Logos lists first, no"} heading in “${book.title}” has “${words}”. Give the exact words of the heading, or use search_library with this resource, or a page.`);
+    if (!own.length) throw new Stop("no_section", `${originalComplete ? "No" : "Among the results that Logos lists first, no"} heading in “${book.title}” has “${words}”. Give the exact words of the heading, or use search_library with this resource, or a page.`);
     const exact = own.filter((result) => isHeading(result.heading, searchedFor(list))), fitting = exact.length ? exact : own;
-    if (fitting.length > 1) throw new Unclear("several_sections", `More than one heading in “${book.title}” has “${words}”. Read one of these with its result.${isWhole(list) ? "" : " There can be more: not all of its headings could be looked through."}${firstOf(fitting, 2 * CHOICES)}`, choice(fitting));
-    if (!only && !isWhole(list)) throw new Unclear("several_sections", `One possible heading was found in “${book.title}”, but the list was incomplete. Give its chapter and section as a path, or select a verified page from choices.`, choice(fitting));
+    if (fitting.length > 1) throw new Unclear("several_sections", `More than one heading in “${book.title}” has “${words}”. Read one of these with its result.${originalComplete ? "" : " There can be more: not all of its headings could be looked through."}${firstOf(fitting, 2 * CHOICES)}`, choice(fitting));
+    if (!only && !originalComplete) throw new Unclear("several_sections", `One possible heading was found in “${book.title}”, but the list was incomplete. Give its chapter and section as a path, or select a verified page from choices.`, choice(fitting));
     const [result] = fitting;
     if (!headingsLike(words, [{ title: result.heading, level: 0 }]).length && !isHeading(result.heading, searchedFor(list))) {
       throw new Stop("no_section", `Logos did not find a heading that can be verified as “${heading}”. Give its exact heading or page.`);
@@ -575,7 +578,7 @@ export class Library {
     const above = text.above ?? [];
     const chapterInPath = above.length > 0 && isAbove(heading, above[above.length - 1]);
     const parent = above.at(chapterInPath ? -2 : -1);
-    const parentVerified = !catalogParent || isWhole(list) || (parent !== undefined && isAbove(catalogParent, parent));
+    const parentVerified = !catalogParent || originalComplete || (parent !== undefined && isAbove(catalogParent, parent));
     if ((numbered && ![opened, ...(text.above ?? [])].some((title) => isAbove(heading, title))) || !verifiedHeading || !parentVerified) {
       throw new Stop("wrong_place", `Logos did not open the verified heading for “${heading}”. Give the exact heading or page.`);
     }

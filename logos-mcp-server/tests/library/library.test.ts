@@ -431,6 +431,7 @@ describe("reading", () => {
   it("finds a chapter by its number in the list of headings of the book", async () => {
     headings = [["Contents", 0], ["Part One: Shore", 0], ["Chapter 1: Nets", 1], ["11. Of Ropes and Knots", 1], ["Psalm 9", 1], ["Chapter 9: Oars", 1]].map(([title, level]) => ({ title: String(title), level: Number(level) }));
     list = { total: 1, results: [result(1, "PLAIN", "Chapter 9: Oars")] };
+    texts.result = { above: ["Part One: Shore"] };
     const shelf = library();
     await shelf.read({ resource: "olives", section: "chapter 9" });
     expect(calls).toEqual(["headings LLS:PLAIN", 'search heading:"Chapter 9 Oars" 8', 'result 1 of heading:"Chapter 9 Oars" whole']);
@@ -441,6 +442,14 @@ describe("reading", () => {
     expect(calls[0]).toBe('search heading:"11 Of Ropes and Knots" 8');
     list = { total: 0, results: [] };
     expect(await failure(() => shelf.read({ resource: "olives", section: "Chapter 4" }))).toMatchObject({ code: "no_section", choices: [{ section: "Contents" }, { section: "Part One: Shore" }, { section: "Chapter 1: Nets" }, {}, {}, {}] });
+  });
+  it("does not use a searched title from an incomplete catalogue to prove a chapter number is unique", async () => {
+    const catalogue = [{ title: "Part One", level: 0 }, { title: "Chapter 9: Oars", level: 1 }, { title: "Part Two", level: 0 }];
+    list = { total: 1, results: [result(1, "PLAIN", "Chapter 9: Oars")] };
+    const shelf = library({ headings: async () => ({ list: catalogue, complete: false }) });
+    expect(await failure(() => shelf.read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({
+      code: "several_sections", choices: [{ heading: "Chapter 9: Oars" }],
+    });
   });
   it("verifies the parent of a nested numbered chapter when its search is incomplete", async () => {
     headings = [{ title: "Part One: Shore", level: 0 }, { title: "Chapter 9: Oars, Tides, and Nets (A. Sailor)", level: 1 }];
