@@ -1,11 +1,11 @@
-import { CONTROL, WINDOWS } from "../writer/logos-control.js";
+import { READING_CONTROL, WINDOWS } from "../writer/logos-control.js";
 
 /**
  * Reads one place in one book from the preview in Logos's own Print/Export
  * window. Nothing is printed, saved or copied. It never works in the
  * foreground, and it closes what it opened.
  */
-export const READER_SOURCE = String.raw`${CONTROL}${WINDOWS}
+export const READER_SOURCE = String.raw`${READING_CONTROL}${WINDOWS}
 // ---- Reading a book ----
 
 /** The buttons that close tabs, from left to right. Logos gives them no name, but their size is their own. */
@@ -24,13 +24,19 @@ func printWindow() -> AXUIElement? { windows().first { string($0, "AXTitle") == 
 func closePrint(_ window: AXUIElement) {
   if let button = attribute(window, "AXCloseButton") { _ = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) }
 }
-func onDesktop() -> Bool {
-  let main = frame(mainWindow())
+func onDesktop(_ window: AXUIElement = mainWindow()) -> Bool {
+  let main = frame(window)
   return (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains { w in
     guard w[kCGWindowOwnerPID as String] as? pid_t == logos.processIdentifier, let b = w[kCGWindowBounds as String] else { return false }
     return CGRect(dictionaryRepresentation: b as! CFDictionary) == main
   }
 }
+/** macOS does not show the windows of another desktop (Space) to other programs. Nothing is done there, and Logos is not fetched. */
+func elsewhere() -> Never {
+  cleanUp()
+  answer(["outcome": "elsewhere", "detail": "Logos has no window on the desktop in use"])
+}
+func requireWindow() { if windows().isEmpty { elsewhere() } }
 /** Everything in the Print/Export window, without the rows of its long list of sections. */
 func parts(_ window: AXUIElement) -> [AXUIElement] {
   var stack = [window], found: [AXUIElement] = []
@@ -87,7 +93,7 @@ func hasFocus() -> Bool { attribute(app, "AXFocusedWindow") != nil }
  */
 func takeKeys() {
   let main = frame(mainWindow())
-  guard let window = windowAt(CGPoint(x: main.midX, y: main.minY + 5)) else { fail("the Logos window is not on the desktop in use. It can stay behind other windows") }
+  guard let window = windowAt(CGPoint(x: main.midX, y: main.minY + 5)) else { elsewhere() }
   func tell(_ kind: NSEvent.EventSubtype) {
     let event = NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.id, context: nil, subtype: kind.rawValue, data1: 0, data2: 0)
     event?.cgEvent?.postToPid(logos.processIdentifier)
@@ -109,11 +115,19 @@ switch command {
 case "open":
   let link = value("link")
   guard background, link.range(of: "^logosres:[^;]+", options: .regularExpression) != nil, let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link is not one to a book") }
+  requireWindow()
   let main = mainWindow()
   let away = logos.isHidden ? "hidden" : attribute(main, "AXMinimized") as? Bool == true ? "minimized" : ""
   if printWindow() != nil { fail("the Print/Export window is already open") }
-  if away.isEmpty && !onDesktop() { fail("the Logos window is not on the desktop in use. It can stay behind other windows") }
-  let tabs = closeButtons()
+  if away.isEmpty && !onDesktop() { elsewhere() }
+  requireFront()
+  if away == "minimized" {
+    // The link would bring the window back on its own desktop. If that is another one, it is put away again and no link is sent.
+    cleanUp = { if !inFront() { _ = AXUIElementSetAttributeValue(main, "AXMinimized" as CFString, kCFBooleanTrue) } }
+    _ = AXUIElementSetAttributeValue(main, "AXMinimized" as CFString, kCFBooleanFalse)
+    if wait(2, { onDesktop(main) ? true : nil }) == nil { elsewhere() }
+  }
+  let tabs = places(closeButtons()).joined(separator: ";")
   let configuration = NSWorkspace.OpenConfiguration()
   configuration.activates = false
   configuration.addsToRecentItems = false
@@ -123,16 +137,19 @@ case "open":
   var refused = true
   NSWorkspace.shared.open([url], withApplicationAt: bundle, configuration: configuration) { app, _ in refused = app == nil; passed.signal() }
   guard passed.wait(timeout: .now() + 10) == .success, !refused else { fail("macOS did not pass the link on to Logos") }
-  answer(["outcome": "done", "detail": "", "tabs": places(tabs).joined(separator: ";"), "away": away])
+  answer(["outcome": "done", "detail": "", "tabs": tabs, "away": away])
 
-// Whether the link has opened a new tab. A book that is already open keeps its own.
+// Whether the link has opened a new tab, and where. A book that is already open keeps its own. This only looks.
 case "tab":
-  let before = value("tabs").split(separator: ";").count
-  answer(["outcome": "done", "detail": "", "added": closeButtons().count - before])
+  requireWindow()
+  let before = value("tabs").split(separator: ";").map(String.init), now = places(closeButtons())
+  let new = now.filter { !before.contains($0) }
+  answer(["outcome": "done", "detail": "", "added": now.count - before.count, "mine": now.count == before.count + 1 && new.count == 1 ? new[0] : "", "ownerThere": inFront()])
 
 case "read":
   guard background else { fail("a book is only read in the background") }
-  guard wait(3, { onDesktop() ? true : nil }) != nil else { fail("the Logos window is not on the desktop in use. It can stay behind other windows") }
+  requireWindow()
+  guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
   if printWindow() != nil { fail("the Print/Export window is already open") }
   takeKeys()
   cleanUp = { if let window = printWindow() { closePrint(window); pause(0.25) } }
@@ -158,15 +175,16 @@ case "read":
 
 // Leaves Logos as it was: without the tab that was opened, and out of sight if it was.
 case "close":
-  let before = Set(value("tabs").split(separator: ";").map(String.init)), away = value("away")
-  if let window = printWindow() { closePrint(window); pause(0.25) }
+  requireWindow()
+  let before = value("tabs").split(separator: ";").map(String.init), away = value("away"), mine = input["mine"] ?? ""
+  if mine.isEmpty, let window = printWindow() { closePrint(window); pause(0.25) }
   let tabs = closeButtons()
-  // A new tab is added to the right, so the others are still in their places.
-  let added = zip(tabs, places(tabs)).filter { !before.contains($0.1) }.map { $0.0 }
-  if tabs.count > before.count {
+  // Once the owner has been in Logos, only the tab at exactly the remembered place is closed. Until then, it is the one that was not there before.
+  let added = zip(tabs, places(tabs)).filter { mine.isEmpty ? !before.contains($0.1) : $0.1 == mine }.map { $0.0 }
+  if mine.isEmpty ? tabs.count > before.count : !added.isEmpty {
     guard tabs.count == before.count + 1, added.count == 1, pressed(added[0]) else { fail("the opened tab could not be told from the others") }
     guard wait(3, { closeButtons().count == before.count ? true : nil }) != nil else { fail("the opened tab did not close") }
-  }
+  } else if tabs.count > before.count { fail("the opened tab could not be told from the others") }
   requireFront()
   if away == "hidden" { _ = logos.hide() }
   if away == "minimized" { _ = AXUIElementSetAttributeValue(mainWindow(), "AXMinimized" as CFString, kCFBooleanTrue) }
@@ -174,6 +192,7 @@ case "close":
 
 // Returns a tab of the owner's to where it was.
 case "back":
+  requireWindow()
   takeKeys()
   shortcut(33)
   answer(["outcome": "done", "detail": ""])

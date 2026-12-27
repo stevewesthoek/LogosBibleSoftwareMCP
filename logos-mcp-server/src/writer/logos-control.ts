@@ -3,7 +3,7 @@
  * library. It answers on standard output, finds Logos, and sends events to
  * Logos alone, without the owner's pointer, keyboard, clipboard or front app.
  */
-export const CONTROL = String.raw`
+const control = (gate: string) => String.raw`
 import AppKit
 import ApplicationServices
 
@@ -131,7 +131,7 @@ func requireFront() {
   inUse = background
   fail(background ? "Logos is being used" : "another app came to the front")
 }
-requireFront()
+${gate}
 
 let pointerBefore = CGEvent(source: nil)?.location
 func restorePointer() { if !background, let p = pointerBefore { CGWarpMouseCursorPosition(p) } }
@@ -237,6 +237,11 @@ func press(_ key: CGKeyCode, changes: Bool = false) {
   }
 }
 `;
+
+/** For the helper that changes notes: it does nothing at all at the wrong moment. */
+export const CONTROL = control("requireFront()");
+/** For the helper that reads: seeing which tab is its own changes nothing, so that is also done while the owner is in Logos. */
+export const READING_CONTROL = control(`if command != "tab" { requireFront() }`);
 
 export const WINDOWS = String.raw`func windows() -> [AXUIElement] { attribute(app, "AXWindows") as? [AXUIElement] ?? [] }
 func mainWindow() -> AXUIElement {

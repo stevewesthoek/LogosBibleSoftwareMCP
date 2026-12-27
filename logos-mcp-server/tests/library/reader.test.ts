@@ -12,7 +12,8 @@ import { buildSwift } from "../../src/writer/swift-build.js";
 const canBuild = process.platform === "darwin" && existsSync("/usr/bin/swiftc");
 const PASSAGE = { kind: "bible", reference: "Romans 8:28" } as const;
 const CITATION = "The Test Bible. (2020). Press.\nExported from Logos Bible Study, today.";
-const TABS = "10,43;150,43";
+const TABS = "10,43;150,43", MINE = "290,43";
+const LATE = `close ${TABS} only ${MINE}`;
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-reader-")); });
@@ -26,12 +27,12 @@ function fakeLogos(change: Partial<{ place: string; lines: string[]; newTab: boo
   const deps: ReaderDeps = {
     dir,
     helper: async (command, request = {}) => {
-      steps.push(command === "close" ? `close ${request.tabs} ${request.away}`.trim() : command);
+      steps.push(command === "close" ? [`close ${request.tabs}`, request.away, request.mine && `only ${request.mine}`].filter(Boolean).join(" ") : command);
       const special = logos.answers[command]?.shift();
       if (special) return special;
       const done = { outcome: "done", detail: "" };
       if (command === "open") return { ...done, tabs: TABS, away: logos.away };
-      if (command === "tab") return { ...done, added: logos.newTab ? 1 : 0 };
+      if (command === "tab") return { ...done, added: logos.newTab ? 1 : 0, mine: logos.newTab ? MINE : "" };
       if (command === "read") return { ...done, place: logos.place, pages: "1 of 1", lines: logos.lines };
       return done;
     },
@@ -42,6 +43,7 @@ function fakeLogos(change: Partial<{ place: string; lines: string[]; newTab: boo
   };
   return { reader: new LibraryReader(deps), steps };
 }
+const ELSEWHERE = { outcome: "elsewhere", detail: "Logos has no window on the desktop in use" };
 const IN_USE = { outcome: "in_use", detail: "Logos is being used" };
 const code = (work: () => Promise<unknown>) => (async () => work())().then(() => "read", (error: { code?: string }) => error.code);
 
@@ -92,17 +94,17 @@ describe("reading a book", () => {
   it("reads, and closes the tab it opened", async () => {
     const { reader, steps } = fakeLogos({ away: "minimized" });
     expect(await reader.read("LLS:TEST", PASSAGE)).toMatchObject({ resourceId: "LLS:TEST", place: "Romans 8:28", link: "logosres:LLS%3ATEST;ref=bible.Ro8.28", lines: ["28 And we know", CITATION], tidied: true });
-    expect(steps).toEqual(["open", "read", "tab", `close ${TABS} minimized`]);
+    expect(steps).toEqual(["open", "tab", "read", `close ${TABS} minimized`]);
   });
   it("returns the owner's own tab to where it was", async () => {
     const { reader, steps } = fakeLogos({ newTab: false });
     await reader.read("LLS:TEST", PASSAGE);
-    expect(steps).toEqual(["open", "read", "tab", "back", `close ${TABS}`]);
+    expect(steps).toEqual(["open", "tab", "read", "tab", "back", `close ${TABS}`]);
   });
   it("does not go back in a tab that did not move", async () => {
     const { reader, steps } = fakeLogos({ newTab: false, confirmed: false });
     await reader.read("LLS:TEST", PASSAGE);
-    expect(steps).toEqual(["open", "read", `close ${TABS}`]);
+    expect(steps).toEqual(["open", "tab", "read", `close ${TABS}`]);
   });
   it.each([
     ["another place", { place: "Romans 8:1" }, "wrong_place"],
@@ -139,19 +141,50 @@ describe("the owner comes first", () => {
   it("waits until the owner leaves Logos", async () => {
     const { reader, steps } = fakeLogos({ answers: { open: [IN_USE, IN_USE] } });
     await reader.read("LLS:TEST", PASSAGE);
-    expect(steps.slice(0, 4)).toEqual(["open", "open", "open", "read"]);
+    expect(steps.slice(0, 4)).toEqual(["open", "open", "open", "tab"]);
   });
   it("gives up when they stay", async () => {
     const { reader, steps } = fakeLogos({ answers: { open: Array(100).fill(IN_USE) } });
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
     expect(new Set(steps)).toEqual(new Set(["open"]));
   });
-  it("stops when they come to Logos during a read, and tidies up before the next one", async () => {
-    const { reader, steps } = fakeLogos({ answers: { read: [IN_USE], tab: [IN_USE] } });
+  it("stops when they come to Logos during a read, and then closes only its own tab", async () => {
+    const { reader, steps } = fakeLogos({ away: "minimized", answers: { read: [IN_USE], close: [IN_USE] } });
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
-    expect(steps).toEqual(["open", "read", "tab"]);
-    await reader.read("LLS:TEST", PASSAGE);
-    expect(steps.slice(3)).toEqual(["tab", `close ${TABS}`, "open", "read", "tab", `close ${TABS}`]);
+    expect(steps).toEqual(["open", "tab", "read", LATE, LATE]);
+  });
+  it.each([[true, [LATE]], [false, []]])("knows its own tab when they come right after it opened (in the history: %s)", async (confirmed, closing) => {
+    const { reader, steps } = fakeLogos({ confirmed, answers: { tab: [{ outcome: "done", detail: "", added: 1, mine: MINE, ownerThere: true }], read: [IN_USE] } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
+    expect(steps).toEqual(["open", "tab", "read", ...closing]);
+  });
+  it("closes its tab before the next read when they stay long", async () => {
+    const { reader, steps } = fakeLogos({ answers: { read: [IN_USE], close: Array(21).fill(IN_USE) } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
+    steps.length = 0;
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
+    expect(steps).toEqual([LATE, "open", "tab", "read", `close ${TABS}`]);
+  });
+  it("does not go back in a tab of the owner's after they have been there", async () => {
+    const { reader, steps } = fakeLogos({ newTab: false, answers: { read: [IN_USE] } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
+    expect(steps).toEqual(["open", "tab", "read"]);
+  });
+  it("leaves a tab alone when it is not certainly its own, and says so", async () => {
+    const { reader } = fakeLogos({ answers: { close: [IN_USE, { outcome: "not_done", detail: "the opened tab could not be told from the others" }] } });
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+  });
+  it("refuses at once when Logos is on another desktop", async () => {
+    const { reader, steps } = fakeLogos({ answers: { open: [ELSEWHERE] } });
+    expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("other_desktop");
+    expect(steps).toEqual(["open"]);
+  });
+  it("closes its tab when the owner is back on the desktop of Logos", async () => {
+    const { reader, steps } = fakeLogos({ answers: { read: [ELSEWHERE], close: [ELSEWHERE, ELSEWHERE] } });
+    for (let i = 0; i < 2; i++) expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("other_desktop");
+    expect(steps).toEqual(["open", "tab", "read", LATE, LATE]);
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
+    expect(steps.slice(5)).toEqual([LATE, "open", "tab", "read", `close ${TABS}`]);
   });
 });
 

@@ -36,6 +36,9 @@ export interface ReadText {
   tidied: boolean;
 }
 
+/** Something that passes: the owner is in Logos, or on another desktop. */
+const isObstacle = (error: unknown) => error instanceof Stop && (error.code === "in_use" || error.code === "other_desktop");
+
 const LOCK_WAIT_SECONDS = 20;
 /** How long the owner may be in Logos before a read gives up. */
 const OWNER_WAIT_MS = 20_000;
@@ -48,8 +51,8 @@ const SETTLE_MS = 500;
  * never reads a book it was not asked for, and leaves Logos as it found it.
  */
 export class LibraryReader {
-  /** What still has to be put back, because the owner came to Logos first. */
-  private pending: Record<string, string> | null = null;
+  /** A tab that is still open, because the owner came to Logos or went to another desktop first. */
+  private pending: { tabs: string; mine: string } | null = null;
   constructor(private readonly deps: ReaderDeps) {}
 
   /**
@@ -80,21 +83,28 @@ export class LibraryReader {
   }
 
   private async readNow(resourceId: string, title: string, place: BookPlace, link: string, library: Iterable<string>): Promise<ReadText> {
-    if (this.pending) await this.putBack(this.pending);
     const target: HistoryTarget = { kind: "resource", resourceId, ...(place.kind === "bible" ? { reference: place.reference } : {}) };
-    const { arrived, tabs, away } = await this.patiently(async () => {
+    const { arrived, tabs, away, settled } = await this.patiently(async () => {
+      // A tab that was left open would otherwise be taken for one of the owner's.
+      const settled = await this.closeLeftover();
       const arrived = this.deps.watch(target);
-      return { arrived, ...(await this.step("open", { link })) } as { arrived: () => Promise<boolean> } & HelperReply;
+      return { arrived, settled, ...(await this.step("open", { link })) } as { arrived: () => Promise<boolean>; settled: boolean } & HelperReply;
     });
-    const before = { tabs: String(tabs), away: String(away) };
-    let moved = false, tidied = false;
+    const left = { tabs: String(tabs), away: String(away), mine: "", moved: false };
+    let tidied = false, interrupted = false;
     const text = await (async () => {
       try {
-        moved = await arrived();
+        left.moved = await arrived();
         await this.deps.sleep(SETTLE_MS);
+        const tab = await this.step("tab", { tabs: left.tabs });
+        // A new tab while the owner is there may be theirs, unless the history says that the book opened.
+        if (left.moved || !tab.ownerThere) left.mine = String(tab.mine);
         return await this.step("read");
+      } catch (error) {
+        interrupted = isObstacle(error);
+        throw error;
       } finally {
-        tidied = await this.putBack({ ...before, moved: moved ? "yes" : "" });
+        tidied = (interrupted ? await this.leave(left) : await this.putBack(left)) && settled;
       }
     })();
     const shown = String(text.place), lines = text.lines as string[];
@@ -106,33 +116,52 @@ export class LibraryReader {
   }
 
   /** Never throws: a text that was read is good, also when Logos could not be tidied. */
-  private async putBack(left: Record<string, string>): Promise<boolean> {
-    this.pending = left;
+  private async putBack(left: { tabs: string; away: string; mine: string; moved: boolean }): Promise<boolean> {
     let complete = true;
     for (const work of [
       async () => {
         // The owner's own tab goes back to where it was. A new one is closed.
-        if (left.moved && Number((await this.step("tab", { tabs: left.tabs })).added) === 0) await this.step("back");
-        left.moved = "";
+        if (left.moved && !left.mine && Number((await this.step("tab", { tabs: left.tabs })).added) === 0) await this.step("back");
       },
       async () => void (await this.step("close", { tabs: left.tabs, away: left.away })),
     ]) {
       try {
         await work();
       } catch (error) {
-        // Only the owner's presence passes. Then the rest is done before the next read.
-        if (error instanceof Stop && error.code === "in_use") return false;
         complete = false;
+        if (!isObstacle(error)) continue;
+        return this.leave(left);
       }
     }
-    this.pending = null;
     return complete;
+  }
+
+  /** The owner may have changed anything now, so from here on only the reader's own tab is closed. */
+  private async leave(left: { tabs: string; mine: string }): Promise<false> {
+    if (left.mine) this.pending = { tabs: left.tabs, mine: left.mine };
+    await this.patiently(() => this.closeLeftover()).catch(() => {});
+    return false;
+  }
+
+  /** @returns Whether Logos is without a tab of the reader's. */
+  private async closeLeftover(): Promise<boolean> {
+    if (!this.pending) return true;
+    try {
+      await this.step("close", { ...this.pending, away: "" });
+    } catch (error) {
+      if (isObstacle(error)) throw error;
+      this.pending = null;
+      return false;
+    }
+    this.pending = null;
+    return true;
   }
 
   private async step(command: string, request: Record<string, string> = {}): Promise<HelperReply> {
     const reply = await this.deps.helper(command, request);
     if (reply.outcome === "done") return reply;
     if (reply.outcome === "in_use") throw new Stop("in_use", "The owner is using Logos. Try again when they are done.");
+    if (reply.outcome === "elsewhere") throw new Stop("other_desktop", "Logos is not on the desktop (Space) in use. It can stay behind other windows there. Move it, or go to its desktop, and try again.");
     throw new Stop("not_read", `The book could not be read: ${reply.detail}.`);
   }
 
