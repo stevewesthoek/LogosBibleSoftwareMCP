@@ -242,7 +242,7 @@ describe("a chapter", () => {
     const joined = [sheet([[["1 ", 9], ["One.", 12]], [["2–3 ", 9], ["Two and three.", 12]], [["4 ", 9], ["Four.", 12]]], CITATION)];
     expect(await fakeLogos({ place: "Romans 8:1–4", sheets: joined }).reader.read("LLS:TEST", { kind: "bible", reference: "Romans 8:1–4" })).toMatchObject({ verses: [{ verse: 1 }, { verse: 2, to: 3 }, { verse: 4 }], uncertain: [] });
     const missing = [sheet([[["1 ", 9], ["One.", 12]], [["3 ", 9], ["Three.", 12]]], CITATION)];
-    expect(await fakeLogos({ place: "Romans 8:1–3", sheets: missing }).reader.read("LLS:TEST", { kind: "bible", reference: "Romans 8:1–3" })).toMatchObject({ uncertain: [expect.stringContaining("before 8:3")] });
+    expect(await fakeLogos({ place: "Romans 8:1–3", sheets: missing }).reader.read("LLS:TEST", { kind: "bible", reference: "Romans 8:1–3" })).toMatchObject({ uncertain: [expect.stringContaining("no number to verse 8:2.")] });
   });
 });
 
@@ -364,4 +364,53 @@ describe("the helper that reads", () => {
       expect(["not_done", "in_use"]).toContain(ask(request));
     }
   }, 60_000);
+});
+
+describe("what the second review found", () => {
+  const SHELF = new Map([
+    ["LLS:STOTT", { title: "Romans", type: "text.monograph.commentary", authors: "Stott, John" }],
+    ["LLS:DUNN", { title: "Romans: A Word Commentary", type: "text.monograph.commentary", authors: "Dunn, James" }],
+    ["LLS:DUNN9", { title: "Romans 9–16, Volume 38B", type: "text.monograph.commentary", authors: "Dunn, James" }],
+    ["LLS:BIB", { title: "The Test Bible", type: "text.monograph.bible", authors: "" }],
+  ]);
+  const on = (change: Parameters<typeof fakeLogos>[0], pages: { scope?: string; total: number; sheets: Sheet[] }[] = []) => {
+    const logos = fakeLogos(change), { deps } = logos.reader as unknown as { deps: ReaderDeps }, own = deps.helper;
+    deps.library = () => SHELF;
+    deps.helper = async (command, request) => { const reply = await own(command, request), page = command === "read" && pages.find(({ scope }) => scope === request!.scope); return page ? { ...reply, pages: page.total, sheets: page.sheets } : reply; };
+    return logos.reader;
+  };
+  const verse = (n: number): Parameters<typeof sheet>[0][number] => [[`${n} `, 9], [`Words of verse ${n}.`, 12]];
+
+  it("does not take the book of another author with nearly the same title", async () => {
+    const page = (citation: string) => [sheet([[["On this verse.", 12]]], citation)];
+    for (const citation of ["Dunn, J. (1988). Romans. Word.", "Dunn, J. D. G. (1988). Romans 9–16 (Vol. 38B). Word."]) expect(await code(() => on({ sheets: page(citation), confirmed: false, newTab: false }).read("LLS:STOTT", PASSAGE)), citation).toBe("wrong_book");
+    // Without any author, the history has to say it.
+    expect(await code(() => on({ sheets: page("Romans. (1994). Press."), confirmed: "there", newTab: false }).read("LLS:STOTT", PASSAGE))).toBe("wrong_book");
+    expect(await on({ sheets: page("Romans. (1994). Press.") }).read("LLS:STOTT", PASSAGE)).toMatchObject({ identifiedBy: "history" });
+    expect(await on({ sheets: page("Stott, J. (1994). The message of Romans. IVP."), confirmed: "there", newTab: false }).read("LLS:STOTT", PASSAGE)).toMatchObject({ identifiedBy: "citation" });
+    // Volumes of one author differ in their numbers.
+    expect(await code(() => on({ sheets: page("Dunn, J. (1988). Romans 9–16 (Vol. 38B). Word commentary.") }).read("LLS:DUNN", PASSAGE))).toBe("wrong_book");
+  });
+  it("gives the part with the passage when the section is too long to come to it", async () => {
+    const cited = "Stott, J. (1994). The message of Romans. IVP.", early = sheet([[["On the first verses, and nothing about this one.", 12]]], cited), at = sheet([[["On verses 26 to 30, at last.", 12]]], cited);
+    const read = (scope: string) => on({ place: "Romans 8:26–30", contents: { section: "Romans 8", above: [], under: [] } }, [{ scope: "section", total: 40, sheets: scope === "late" ? [early] : [early, at] }, { scope: "place", total: 1, sheets: [at] }]).read("LLS:STOTT", PASSAGE);
+    expect(await read("late")).toMatchObject({ text: "On verses 26 to 30, at last.", from: 0, wider: true, cutShort: true, pages: { read: 1, total: 1 } });
+    const whole = await read("all");
+    expect(whole).not.toHaveProperty("cutShort");
+    expect(whole.text.slice(whole.from)).toBe("On verses 26 to 30, at last.");
+  });
+  it("reads on after verses that a Bible leaves out, and says which", async () => {
+    const lines = [40, 41, 42, 45, 46, 47].map(verse), reader = () => on({ place: "Luke 22:40–47", sheets: [sheet(lines, "The Test Bible. Press.")] });
+    for (const scope of [undefined, "section"] as const) {
+      const found = await reader().read("LLS:BIB", { kind: "bible", reference: "Luke 22:40-47" }, { scope });
+      expect(found.verses.map(({ verse }) => verse)).toEqual([40, 41, 42, 45, 46, 47]);
+      expect(found.uncertain[0]).toContain("no number to verse 22:43 to 44");
+    }
+  });
+  it("asks for time before each further visit for a search result", async () => {
+    const reader = on({ sheets: [sheet([[["Other words.", 12]]], "Stott, J. (1994). The message of Romans. IVP.")], place: "Page 5" });
+    const found = { rank: 1, heading: "x", snippet: { kind: "approximate_snippet", text: "nothing like that at all" }, source: "", hits: 1, resourceId: "LLS:STOTT", candidates: ["LLS:STOTT"], title: "Romans", places: [{ kind: "page", page: "5" }], link: null, at: { screen: 0, from: 1, to: 2, line: "" } } as const;
+    // What was read is given, with the doubt, and Logos is not opened again.
+    expect(await reader.readResult("x", found as never, { goOn: () => false })).toMatchObject({ text: "Other words.", matched: false });
+  });
 });

@@ -214,7 +214,7 @@ describe("verses that are printed together", () => {
   });
   it("leave a gap only where a number is missing", () => {
     const at = (chapter: number, verse: number, to?: number) => ({ chapter, verse, to, text: "" });
-    expect(gaps([at(1, 1, 2), at(1, 3), at(1, 5), at(2, 2)])).toEqual(["This book gives no number to the verse before 1:5."]);
+    expect(gaps([at(1, 1, 2), at(1, 3), at(1, 5), at(2, 2)])).toEqual(["This book gives no number to verse 1:4. It can be left out, or in the text of the verse before."]);
   });
 });
 
@@ -245,4 +245,22 @@ describe("lines with Hebrew", () => {
     const page = sheet([[["one ", 12], ["ברית", 12, "Serif"], [" two", 12]]], CITATION, { blind: true });
     expect(assemble([page], { bible: false }).uncertain).toHaveLength(1);
   });
+});
+
+describe("numbers that do not count on", () => {
+  const verse = (n: number): Lines[number] => [[`${n} `, 9], [`Words of verse ${n}.`, 12]];
+  it("does not take a number far away for a verse that follows, and says so", () => {
+    const found = bible([verse(1), verse(2), [["30 ", 9], ["more words.", 12]]], { chapter: 4 });
+    expect(found.verses.map((v) => v.verse)).toEqual([1, 2]);
+    expect(found.uncertain).toEqual([expect.stringContaining("(30)")]);
+  });
+  it("does not pass over a verse that comes later", () => {
+    expect(bible([verse(1), verse(2), verse(7), verse(3), verse(4)], { chapter: 4 }).verses.map((v) => v.verse)).toEqual([1, 2, 3, 4]);
+  });
+});
+
+it("says so when a verse stands behind the large number of the next chapter", () => {
+  // As the ESV has it at John 7:53.
+  const found = bible([[["51 ", 9], ["One.", 12]], [["52 ", 9], ["Two.", 12]], [["8 ", 24], ["[[", 12], ["53 ", 9], ["Three.", 12]], [["2 ", 9], ["Four.", 12]]], { chapter: 7, verse: 51 });
+  expect(found.uncertain).toEqual([expect.stringContaining("(53)")]);
 });

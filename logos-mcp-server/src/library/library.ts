@@ -44,6 +44,8 @@ const FIND = 10, FOUND = 6, CHOICES = 8, COMPARED = 3;
 const KEPT_TEXTS = 30, KEPT_SEARCHES = 30;
 /** One screen of the list has about 6 results. */
 const PER_SCREEN = 5, SCREENS = 6, FILTERED_SCREENS = 8;
+/** What stops one book of a comparison would stop the others too. */
+const STOPS_ALL = ["in_use", "other_desktop", "mac_locked", "busy", "no_permission"];
 /** Reads and searches that may wait for each other. With more, the last would come after the client gave up. */
 const AT_ONCE = 4;
 /** Clients give up on a call after about a minute. Nothing is opened in Logos after this, counted from when the call came. */
@@ -134,6 +136,22 @@ function pathOf(heading: Heading, headings: Heading[]): string {
   const above = heading.level ? headings.slice(0, headings.indexOf(heading)).reverse().find(({ level }) => level < heading.level) : null;
   return above ? `${shortName(above.title)}${PATH}${heading.title}` : heading.title;
 }
+/**
+ * Whether a heading is the one that is meant above a part. The part of another chapter may never pass for the one that was asked for, so
+ * words in common are not enough: it has the same number, or the same title. Only what comes after a colon, or in brackets, may be left out.
+ */
+function isAbove(wanted: string, title: string): boolean {
+  const own = inFigures(title), asked = inFigures(wanted), number = /^(?:(chapter|part) )?(\d+)(?: |$)(.*)$/;
+  if (own === asked || [title.replace(/ *\([^)]*\)$/, ""), shortName(title), title.split(": ")[0]].some((name) => inFigures(name) === asked)) return true;
+  const [, kind = "chapter", its, rest] = number.exec(own) ?? [], [, askedKind = "chapter", mine, more] = number.exec(asked) ?? [];
+  // “8:1–30 Assurance” is a passage, and not chapter 8 of the book.
+  return mine !== undefined && !/^\d+:\d/.test(title) && kind === askedKind && its === mine && (!more || rest.startsWith(more));
+}
+/** Whether all of these headings are above a part, in this order. */
+function areAbove(wanted: string[], above: string[]): boolean {
+  let at = 0;
+  return wanted.every((one) => { const found = above.slice(at).findIndex((title) => isAbove(one, title)); at += found + 1; return found >= 0; });
+}
 /** Said when a list is longer than what is given of it. */
 const firstOf = (list: unknown[], most: number) => (list.length > most ? ` Only the first ${most} of ${list.length} are in choices.` : "");
 
@@ -154,7 +172,7 @@ const searchedFor = (list: LibrarySearch) => list.query.replace(/^heading:/, "")
 /** With room for a letter that was recognised wrongly, but not for a number: chapter 8 is not chapter 9. */
 const isHeading = (seen: string, wanted: string) => likeness(seen, wanted) >= 0.85 && (seen.match(/\d+/g) ?? []).join() === (wanted.match(/\d+/g) ?? []).join();
 /** A section, and whether it is certainly the only one with its heading. */
-type Section = ResultText & { alone: boolean };
+type Section = ResultText & { alone: boolean; otherHeading?: boolean };
 /** The library can change in the meantime. */
 const LIST_KEPT_MS = 600_000;
 const placeName = (place?: BookPlace) => (!place ? undefined : place.kind === "bible" ? place.reference : place.kind === "page" ? `page ${place.page}` : place.headword);
@@ -231,15 +249,15 @@ export class Library {
     const list = await this.listed(query, allowed ? FILTERED_SCREENS : Math.min(SCREENS, Math.ceil(limit / PER_SCREEN)));
     // Books can have the same title. Then the result can be from this one.
     const fitting = list.results.filter((result) => !allowed || (result.resourceId !== null ? [result.resourceId] : result.candidates).some((id) => allowed.has(id)));
-    const id = this.keepSearch(list.query, list.results), shown = fitting.slice(0, limit), all = isWhole(list);
+    const id = this.keepSearch(list.query, list.results), shown = fitting.slice(0, limit), all = isWhole(list), more = fitting.length - shown.length;
     this.count(shown.reduce((sum, { snippet }) => sum + snippet.text.length, 0));
     return {
       kind: "approximate_snippets", note: "Not book text. Headings, snippets and places were recognised from the screen. They show where to read and must not be quoted. Read one with read_library and its result.",
       query: list.query, searched: list.scope, ...(books && resource ? { onlyIn: books[0].title } : type ? { onlyIn: type } : {}),
       found: list.total ?? "more than Logos counts", looked: list.results.length,
       ...(allowed ? { fitting: fitting.length } : {}),
-      ...(all ? {} : { partial: allowed
-        ? `Logos lists the results of the whole library together, and only the first ${list.results.length} were looked through. ${resource ? "This book" : "These books"} can have more. Do not say that this is all, or that there is nothing.`
+      ...(all ? (more ? { partial: `${more} more ${more === 1 ? "result fits" : "results fit"}. Raise the limit to see ${more === 1 ? "it" : "them"}.` } : {}) : { partial: allowed
+        ? `Logos lists the results of the whole library together, and only the first ${list.results.length} were looked through. ${more ? `${more} of those fit too and are not shown. ` : ""}${resource ? "This book" : "These books"} can have more. Do not say that this is all, or that there is nothing.`
         : `These are the first results. ${resultsLeft(list.total, shown.length)}` }),
       results: shown.map((result) => ({
         result: `${id}-${result.rank}`, title: result.title, ...(result.resourceId ? {} : { bookUncertain: true }), heading: result.heading, snippet: result.snippet.text,
@@ -305,9 +323,11 @@ export class Library {
         texts.push(await this.readPlace(book, place, false));
       } catch (error) {
         if (error instanceof Stop && error.code === "no_time") { later.push(book.title); continue; }
+        const forAll = error instanceof Stop && STOPS_ALL.includes(error.code);
+        // Without any text this is a refusal, and not a comparison that found nothing.
+        if (forAll && !texts.length) throw error;
         unavailable.push({ asked: book.title, ...refusal(error) });
-        // These would stop the other books too.
-        if (error instanceof Stop && ["in_use", "other_desktop", "mac_locked", "busy"].includes(error.code)) { later.push(...books.slice(books.indexOf(book) + 1).map(({ title }) => title)); break; }
+        if (forAll) { later.push(...books.slice(books.indexOf(book) + 1).map(({ title }) => title)); break; }
       }
     }
     // Short texts leave their room to the longer ones.
@@ -367,21 +387,25 @@ export class Library {
   private missing(text: ReadText): object {
     return {
       ...(text.pages.read < text.pages.total ? { unread: `Only the first ${text.pages.read} of ${text.pages.total} printed pages of this place were read. Ask for a later page or passage to go on.` } : {}),
+      ...(text.cutShort ? { stopsEarly: "The section is too long to read at once, so this is only the text from the place where that part starts. It can stop before the verse that was asked for. Ask for a verse further on to continue." } : {}),
       ...(text.stopsAt ? { stopsAt: `Logos gave this chapter only up to verse ${text.stopsAt}, and in most Bibles it goes on. Ask for the verses after it, if this one has them.` } : {}),
       ...this.below(text),
     };
   }
-  private below({ section, place, under }: ReadText): object {
+  private below({ section, place, above, under }: ReadText): object {
+    // With its chapter in front, because other chapters can have the same heading, with the same parts.
+    const chapter = (above ?? []).slice(-1).map(shortName).filter((title) => /^(?:chapter|part) \S+$/i.test(title));
     if (under === null) return { partsUnknown: "Logos did not say whether there are parts below this heading. Do not take this for the whole." };
     if (!under?.length) return {};
-    return { onlyTheStart: `This is only the text directly under this heading. The parts below it are not in it. Read those you need by section, each as “${shortName(section || place)}${PATH}its heading”. For the whole, read every part, and the parts that those have.`, parts: [...under.slice(0, PARTS), ...(under.length > PARTS ? [`And ${under.length - PARTS} more.`] : [])] };
+    return { onlyTheStart: `This is only the text directly under this heading. The parts below it are not in it. Read those you need by section, each as “${[...chapter, shortName(section || place)].join(PATH)}${PATH}its heading”. For the whole, read every part, and the parts that those have.`, parts: [...under.slice(0, PARTS), ...(under.length > PARTS ? [`And ${under.length - PARTS} more.`] : [])] };
   }
 
   private doubts(text: ReadText | ResultText): object {
     const uncertain = text.uncertain.slice(0, 4).map((line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line));
-    if (text.uncertain.length > 4) uncertain.push(`And ${text.uncertain.length - 4} more lines.`);
+    if (text.uncertain.length > 4) uncertain.push(`And ${text.uncertain.length - 4} more.`);
     if ("matched" in text && !text.matched) uncertain.push("The words of the search result were not recognised in this text. Only the place says that it is this result.");
     if ("alone" in text && text.alone === false) uncertain.push("Not all headings of this book could be looked through, so another part can have the same heading. within says what this one is under.");
+    if ("otherHeading" in text && text.otherHeading) uncertain.push("The heading of this text is not the one that was asked for. section says what it is.");
     return { ...(uncertain.length ? { uncertain } : {}), ...this.untidy(text.tidied) };
   }
   private untidy(tidied: boolean): object {
@@ -403,7 +427,7 @@ export class Library {
   private readResult(handle: string, whole = false, part = false): Promise<ResultText> {
     const [, id, rank] = /^(\w+)-(\d+)$/.exec(handle.trim()) ?? [], search = this.searches.get(id), found = search?.results.find((result) => result.rank === Number(rank));
     if (!search || !found) throw new Stop("unknown_result", "This search result is no longer known. Search again, and use the result that is given then.");
-    return this.keep(`result ${id}-${rank} ${whole}`, () => this.deps.reader.readResult(search.query, found, whole ? { scope: "section", ...(part ? { part } : {}) } : {})) as Promise<ResultText>;
+    return this.keep(`result ${id}-${rank} ${whole}`, () => this.deps.reader.readResult(search.query, found, { goOn: () => this.hasTime(), ...(whole ? { scope: "section", ...(part ? { part } : {}) } : {}) })) as Promise<ResultText>;
   }
 
   /** A chapter or section by its heading, which Logos finds in all books at once. */
@@ -441,7 +465,7 @@ export class Library {
     if (fitting.length > 1) throw new Unclear("several_sections", `More than one heading in “${book.title}” has “${words}”. Read one of these with its result.${isWhole(list) ? "" : " There can be more: not all of its headings could be looked through."}${firstOf(fitting, 2 * CHOICES)}`, choice(fitting));
     const text = await this.readResult(`${id}-${fitting[0].rank}`, true);
     if (text.resourceId !== book.resourceId) throw new Stop("wrong_book", `This heading was found in another book with the title “${book.title}”. Give a page or passage of the one that is meant.`);
-    return { ...text, alone: only || isWhole(list) };
+    return { ...text, alone: only || isWhole(list), ...(text.section && !isHeading(text.section, fitting[0].heading) && !headingsLike(fitting[0].heading, [{ title: text.section, level: 0 }]).length && !headingsLike(text.section, [{ title: fitting[0].heading, level: 0 }]).length ? { otherHeading: true } : {}) };
   }
 
   /** A part under a chapter or article. Other chapters can have the same heading, so what counts is what the book itself says that the part is under. */
@@ -453,10 +477,15 @@ export class Library {
     const id = this.keepSearch(list.query, list.results), from = fitting.length > 1 ? await this.startOf(book, parent) : 0;
     const after = (result: SearchResult) => (pageOf(result) >= from ? 0 : 1);
     fitting.sort((a, b) => after(a) - after(b) || pageOf(a) - pageOf(b));
+    let deeper: ResultText | null = null;
     for (const result of fitting.slice(0, TRIES)) {
       const text = await this.readResult(`${id}-${result.rank}`, true, true);
-      if (text.resourceId === book.resourceId && text.above && parents.every((one) => text.above!.some((title) => headingsLike(one, [{ title, level: 0 }]).length > 0))) return { ...text, alone: true };
+      if (text.resourceId !== book.resourceId || !text.above || !areAbove(parents, text.above) || !isHeading(text.section || text.text.split("\n")[0], name)) continue;
+      // Directly under it is what was asked for. Deeper down, there can be another one.
+      if (isAbove(parent, text.above[text.above.length - 1])) return { ...text, alone: true };
+      deeper ??= text;
     }
+    if (deeper) return { ...deeper, alone: false };
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
   }
 
@@ -480,7 +509,7 @@ export class Library {
   /** A search. The same one soon after gets the same list, so that a request that ran out of time goes on where it was. */
   private listed(query: string, screens: number): Promise<LibrarySearch> {
     const key = `${screens} ${query}`, kept = this.lists.get(key);
-    if (kept && this.deps.now() - kept.at < LIST_KEPT_MS) return kept.list;
+    if (kept && this.deps.now() - kept.at < LIST_KEPT_MS) return this.shared(kept.list, () => this.listed(query, screens));
     const list = this.work(() => this.deps.reader.search(query, { screens }));
     this.lists.delete(key);
     this.lists.set(key, { at: this.deps.now(), list });
@@ -521,13 +550,18 @@ export class Library {
   /** Reads once. The same question soon after, or at the same time, gets the same text. It is kept in memory only. */
   private keep(key: string, read: () => Promise<ReadText | ResultText>): Promise<ReadText | ResultText> {
     const kept = this.texts.get(key);
-    if (kept) return kept;
+    if (kept) return this.shared(kept, () => this.keep(key, read));
     const text = this.work(read);
     this.texts.set(key, text);
     trim(this.texts, KEPT_TEXTS);
     // What Logos did not say this time, it can say the next.
     text.then((read) => { if (read.under === null) this.texts.delete(key); }, () => this.texts.delete(key));
     return text;
+  }
+
+  /** What another request started can end with that request. This one then starts it for itself. */
+  private shared<T>(kept: Promise<T>, again: () => Promise<T>): Promise<T> {
+    return kept.catch((error) => { if (error instanceof Stop && ["cancelled", "no_time"].includes(error.code) && !this.calls.getStore()?.signal?.aborted && this.hasTime()) return again(); throw error; });
   }
 
   private hasTime(call = this.calls.getStore()): boolean {

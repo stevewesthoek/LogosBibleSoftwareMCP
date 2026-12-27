@@ -9,7 +9,7 @@ import { withUiLock } from "../utils/ui-lock.js";
 import { acquireLock, READING_LOCK } from "../writer/journal.js";
 import { buildSwift } from "../writer/swift-build.js";
 import { Stop } from "../writer/types.js";
-import { bookLink, citesBook, comesNext, coversPlace, isPlace, mayBeBook, parseShown, sameTitle, shownPlace, stopsEarly, tellsApart, type BookPlace } from "./places.js";
+import { bookLink, citesBook, citesOther, comesNext, coversPlace, isPlace, mayBeBook, parseShown, sameTitle, shownPlace, stopsEarly, tellsApart, type BookPlace } from "./places.js";
 import { READER_SOURCE } from "./reader-helper.js";
 import { around, findSnippet, likeness, parseResults, type ResultList, type SearchResult, type SeenLine } from "./results.js";
 import { SEARCH_SOURCE } from "./search-helper.js";
@@ -60,6 +60,8 @@ export interface ReadText extends PageText {
   from: number;
   /** The verse where the text stops, when a whole chapter was asked for and it seems to go on. */
   stopsAt: number | null;
+  /** Only a part of the section, because the whole one was too long to come to the passage. */
+  cutShort?: boolean;
   /** What proves that the text is from this book. */
   identifiedBy: "citation" | "history";
   /** Printed pages: how many were read, and how many the place has. */
@@ -190,15 +192,17 @@ export class LibraryReader {
    * @param query - The search that gave the result.
    * @throws Stop when the text cannot be read, or is not certainly from this book.
    */
-  async readResult(query: string, result: SearchResult, options: { scope?: "section"; /** A part below a chapter. It starts halfway a page, so the page itself does not lead to it. */ part?: boolean } = {}): Promise<ResultText> {
-    const wanted = plainQuery(query);
-    let spare: ReadText | null = null;
+  async readResult(query: string, result: SearchResult, options: { scope?: "section"; /** A part below a chapter. It starts halfway a page, so the page itself does not lead to it. */ part?: boolean; /** Asked before each further visit to Logos. */ goOn?: () => boolean } = {}): Promise<ResultText> {
+    const wanted = plainQuery(query), { goOn = () => true } = options, late = () => new Stop("no_time", "There was no time left to look further for this result. Ask again with the same result, or read its page.");
+    let spare: ReadText | null = null, visited = false;
     if (result.resourceId && !options.part) {
       // In a Bible, the passage says more than the page.
       const passageFirst = BIBLES.has(this.deps.library().get(result.resourceId)?.type ?? "");
       const places = passageFirst ? [...result.places].sort((a, b) => Number(b.kind === "bible") - Number(a.kind === "bible")) : result.places;
-      for (const place of places.slice(0, 2)) {
+      for (const [i, place] of places.slice(0, 2).entries()) {
+        if (i && !goOn()) throw late();
         try {
+          visited = true;
           const text = await this.read(result.resourceId, place, { pages: options.scope ? MOST_PAGES : SECTION_PAGES, scope: options.scope }), at = findSnippet(text.text, result.snippet.text);
           // A page can start in the section before the one that was found.
           if (options.scope && !sameHeading(text.section, result.heading)) continue;
@@ -211,6 +215,7 @@ export class LibraryReader {
     }
     // Logos knows exactly where a result is, also when the list does not name the place.
     try {
+      if (visited && !goOn()) throw late();
       const text = await this.prepared(() => this.exclusively(() => this.follow(wanted, result, options.scope ? MOST_PAGES : SECTION_PAGES))), at = findSnippet(text.text, result.snippet.text);
       return { ...text, context: around(text.text, at ?? 0, CONTEXT), matched: at !== null };
     } catch (error) {
@@ -333,7 +338,7 @@ export class LibraryReader {
     });
     const shown = String(read.place), sheets = read.sheets as Sheet[], total = Number(read.pages), whole = options.scope === "section" || start !== null;
     const range = place.kind === "bible" && isPlace(shown, place) ? parseShown(shown) : null;
-    const found = this.assembled(read, { bible: BIBLES.has(type), known: place.kind === "headword" ? shown : "", ...(range && !whole ? { chapter: range.chapter, verse: range.verse } : { within: verseIn(place) }) });
+    let found = this.assembled(read, { bible: BIBLES.has(type), known: place.kind === "headword" ? shown : "", ...(range && !whole ? { chapter: range.chapter, verse: range.verse } : { within: verseIn(place) }) });
     const identifiedBy = this.identify(found, resourceId, this.deps.library(), left);
     const wider = !BIBLES.has(type) && coversPlace(shown, place);
     if (!wider && !isPlace(shown, place)) throw new Stop("wrong_place", identifiedBy && shown ? `“${title}” opened at “${shown}”, which is not the place that was asked for.` : `Logos did not open “${title}” at this place.`);
@@ -342,14 +347,24 @@ export class LibraryReader {
     const { section, above, under } = contentsOf(read), own = whole || (place.kind !== "headword" && !BIBLES.has(type)) || likeness(section, shown) > 0.9;
     // A verse has no parts, and neither has an entry that the list leaves out. An entry that is in the list, but not ticked, can have some.
     const parts = own ? under : BIBLES.has(type) || (under && !under.some((title) => likeness(title, shown) > 0.9)) ? [] : null;
-    const from = start ? Math.max(0, found.text.indexOf(this.assembled(start, { bible: false }).text.slice(0, 60))) : 0;
-    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: parts, from, stopsAt: stopsEarly(shown, place), ...found, citation: found.citation || title, identifiedBy, pages: { read: sheets.length, total }, link, linkOpens: "place", tidied };
+    let from = 0, cutShort = false;
+    if (start) {
+      const part = this.assembled(start, { bible: false });
+      from = found.text.indexOf(part.text.slice(0, 60));
+      // The section can be longer than what is read of it at once. Its beginning says nothing about the passage, and the part does.
+      if (from < 0) {
+        if (!this.identify(part, resourceId, this.deps.library(), left)) throw new Stop("wrong_book", `The text that Logos showed is not certainly from “${title}”.`);
+        [found, from, cutShort] = [part, 0, true];
+      }
+    }
+    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: parts, from, stopsAt: stopsEarly(shown, place), ...(cutShort ? { cutShort } : {}), ...found, citation: found.citation || title, identifiedBy, pages: cutShort ? { read: (start!.sheets as Sheet[]).length, total: Number(start!.pages) } : { read: sheets.length, total }, link, linkOpens: "place", tidied };
   }
 
   private assembled(read: HelperReply, options: Parameters<typeof assemble>[1]): PageText {
     try {
       const found = assemble(read.sheets as Sheet[], options);
-      found.uncertain.push(...gaps(found.verses));
+      // First, because only some of these lines are given.
+      found.uncertain.unshift(...gaps(found.verses));
       return found;
     } catch (error) {
       throw new Stop("not_read", `The book could not be read: ${(error as Error).message}.`);
@@ -364,8 +379,9 @@ export class LibraryReader {
     const { title, authors } = library.get(resourceId)!, titles = [...library.values()].map((other) => other.title), opened = left.moved && left.mine !== "";
     if (citesBook(found.citation, title, titles)) {
       // Of books with the same title, the citation has to name the author or edition, or the history has to say which one opened.
-      const rivals = [...library].filter(([id, other]) => id !== resourceId && sameTitle(other.title, title)).map(([, other]) => other);
-      const sure = !rivals.length || tellsApart(found.citation, { title, authors }, rivals);
+      const others = [...library].filter(([id]) => id !== resourceId).map(([, other]) => other), rivals = others.filter((other) => sameTitle(other.title, title));
+      const other = citesOther(found.citation, { title, authors }, others);
+      const sure = other ? false : rivals.length ? tellsApart(found.citation, { title, authors }, rivals) : other === null ? null : true;
       return sure ? "citation" : sure === null && opened ? "history" : null;
     }
     return opened && mayBeBook(found.citation, title, authors, titles) ? "history" : null;
@@ -455,7 +471,7 @@ export class LibraryReader {
     if (reply.outcome === "in_use") throw new Stop("in_use", "The owner is using Logos. Try again when they are done.");
     if (reply.outcome === "locked") throw new Stop("mac_locked", "The Mac is locked. Books can be read when it is unlocked.");
     if (reply.outcome === "elsewhere") throw new Stop("other_desktop", "Logos is not on the desktop (Space) in use. It can stay behind other windows there. Move it, or go to its desktop, and try again.");
-    if (reply.outcome === "no_permission") throw new Stop("no_permission", "Searching needs the Screen Recording permission of macOS. Reading a book at a known place works without it.");
+    if (reply.outcome === "no_permission") throw new Stop("no_permission", "Searching, and reading by the name of a chapter, need the Screen Recording permission of macOS. Reading a passage, page or headword works without it.");
     throw new Stop("not_read", `${trouble}: ${reply.detail}.`);
   }
 

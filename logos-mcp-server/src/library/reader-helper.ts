@@ -16,7 +16,7 @@ func closeButtons() -> [AXUIElement] {
   return found
 }
 /** Without the server that asked for it, nobody is there for the answer. What this program opened is closed, and Logos is free. */
-Thread.detachNewThread { while true { if getppid() == 1 { cleanUp(); exit(1) }; Thread.sleep(forTimeInterval: 0.3) } }
+Thread.detachNewThread { while true { if getppid() == 1 { cleanUp(); letGo(); exit(1) }; Thread.sleep(forTimeInterval: 0.3) } }
 let printTitle = "Print/Export"
 func printWindow() -> AXUIElement? { windows().first { string($0, "AXTitle") == printTitle } }
 func closePrint(_ window: AXUIElement) {

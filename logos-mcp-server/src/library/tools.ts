@@ -63,7 +63,7 @@ export function registerLibraryTools(server: McpServer, library: Library, remote
       passage: passage.optional().describe("A Bible passage, such as Romans 8:28-30 or Psalm 23. In a commentary: what it says there"),
       page: z.string().min(1).max(12).optional().describe("A printed page, such as 112 or xiv"),
       headword: z.string().min(1).max(100).optional().describe("The entry in a dictionary or lexicon, as the book spells it. Hebrew and Greek in their own letters, with or without accents"),
-      section: z.string().min(1).max(150).optional().describe("The heading of a chapter or section, its telling words, or its number, such as Chapter 9. A part of it as Chapter 9 > Conclusions. With a heading the book does not have, such as Contents, the answer lists its headings"),
+      section: z.string().min(1).max(400).optional().describe("The heading of a chapter or section, its telling words, or its number, such as Chapter 9. A part of it as Chapter 9 > Conclusions. With a heading the book does not have, such as Contents, the answer lists its headings"),
       result: z.string().min(3).max(40).optional().describe("A result from search_library"),
       whole: z.boolean().optional().describe("With a passage or page: the whole section it is in. With a result: more than the part around the words"),
       footnotes: z.boolean().optional().describe("Include footnotes. Otherwise only their number is given"),

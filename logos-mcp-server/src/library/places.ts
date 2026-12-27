@@ -1,5 +1,8 @@
 import { parseReference, toLogosUrlRef } from "../services/reference-parser.js";
-import { lastVerse } from "./chapters.js";
+import { versesPerChapter } from "../domain/verse-counts.js";
+
+/** In most English Bibles. Some editions count a few verses differently. */
+const lastVerse = (book: string, chapter: number): number | null => versesPerChapter(book)?.[chapter - 1] ?? null;
 
 /** A place in a book, in the way the book is indexed. */
 export type BookPlace =
@@ -151,6 +154,24 @@ export function tellsApart(citation: string, book: Named, rivals: Named[]): bool
     sure &&= only(own, its);
   }
   return sure || null;
+}
+
+/**
+ * Whether a citation is by its author of another book, with a title that is the start or the longer form of this one, such as
+ * “Romans: A Commentary” for “Romans”. Null when it names no author, although there is such a book.
+ */
+export function citesOther(citation: string, book: Named, library: Named[]): boolean | null {
+  const cited = new Set(words(citation)), own = surnames(book.authors), wanted = titleWords(book.title), byOwn = own.some((name) => cited.has(name));
+  const alike = library.filter((other) => { const its = titleWords(other.title); return [...wanted].every((word) => its.has(word)) || [...its].every((word) => wanted.has(word)); });
+  // Volumes of one author differ in their numbers.
+  const volume = ({ title, authors }: Named) => {
+    const its = [...titleWords(title)].filter((word) => word !== "volume");
+    return its.some((word) => /\p{N}/u.test(word) && !wanted.has(word)) && its.every((word) => cited.has(word)) && surnames(authors).some((name) => cited.has(name));
+  };
+  if (library.some(volume)) return true;
+  if (!own.length || byOwn) return false;
+  if (alike.some((other) => surnames(other.authors).some((name) => cited.has(name)))) return true;
+  return alike.length ? null : false;
 }
 
 /**

@@ -439,8 +439,10 @@ describe("comparing", () => {
     expect(calls).toHaveLength(3);
   });
   it("does not go on against an owner who is using Logos, and keeps to the number of books", async () => {
-    texts["LLS:ONE"] = new Stop("in_use", "The owner is using Logos.");
-    expect(await library().compare({ passage: "Romans 8", resources: ["FTV", "TTV"] })).toMatchObject({ texts: [], unavailable: [{ reason: "in_use" }], notYetRead: ["The Third Test Version"] });
+    texts["LLS:THREE"] = new Stop("in_use", "The owner is using Logos.");
+    expect(await library().compare({ passage: "Romans 8", resources: ["FTV", "TTV", "4TV"] })).toMatchObject({ texts: [{ id: "LLS:ONE" }], unavailable: [{ reason: "in_use" }], notYetRead: ["Fourth Test Version"] });
+    // With nothing read, it is a refusal: an answer without texts looks as if the books had none.
+    expect(await failure(() => library().compare({ passage: "Romans 8", resources: ["TTV", "4TV"] }))).toMatchObject({ code: "in_use" });
     settings.comparison = 2;
     expect(await failure(() => library().compare({ passage: "Romans 8", resources: ["FTV", "TTV", "4TV"] }))).toMatchObject({ code: "too_many" });
   });
@@ -533,6 +535,8 @@ describe("the library tools", () => {
     expect(names).toHaveLength(20);
     // These are of the study server, which can be connected at the same time.
     const others = ["get_bible_text", "compare_passages", "read_resource_at", "get_library_catalog", "search_personal_studies", "get_study_context"];
+    // Some clients show the model only this much of it.
+    expect(client.getInstructions()!.slice(0, 120)).toMatch(/Reads and searches .*books: Bibles, commentaries, dictionaries.*notes/);
     for (const other of others) { expect(names).not.toContain(other); expect(client.getInstructions()).toContain(other); }
   });
   it("keeps the books from ChatGPT until the owner allows it", async () => {
@@ -571,5 +575,74 @@ describe("the library tools", () => {
     finish();
     await Promise.all([closing, reading]);
     expect(await failure(() => mine.read({ resource: "FTV", passage: "John 2" }))).toMatchObject({ code: "closing" });
+  });
+});
+
+describe("what the second review found", () => {
+  const PART = { resource: "olives", section: "Chapter 9 > Conclusions" };
+  /** Parts with the same heading, and what the book says that each is under. */
+  const under = (...above: (string[] | null)[]) => {
+    list = { total: above.length, results: above.map((_, i) => result(i + 1, "PLAIN", "Conclusions", { kind: "page", page: String(10 * (i + 1)) })) };
+    return library({ readResult: async (_query, found) => ({ kind: "source_text", resourceId: "LLS:PLAIN", title: "Bread and Olives", place: `Page ${10 * found.rank}`, wider: false, section: "Conclusions", above: above[found.rank - 1], under: [], stopsAt: null, from: 0, text: `Part ${found.rank}.`, verses: [], notes: [], citation: "Cited", uncertain: [], identifiedBy: "citation", pages: { read: 1, total: 1 }, link: "", linkOpens: "place", tidied: true, context: "", matched: true }) });
+  };
+  it("never takes a part of another chapter that only has the same words or number in its title", async () => {
+    for (const other of ["Chapter 5: Romans 9–11", "Chapter 12: The 9 Gifts", "Notes to Chapter 9", "Part 9: Oil", "9:1–33 The potter", "Chapter 19: Salt"]) expect(await failure(() => under([other]).read(PART)), other).toMatchObject({ code: "no_section", choices: [{ place: "page 10" }] });
+    // Also when the book does not say what the right one is under.
+    expect(await failure(() => under(null, ["Chapter 5: Romans 9–11"]).read(PART))).toMatchObject({ code: "no_section" });
+    expect(await failure(() => under(["Common Grace"]).read({ ...PART, section: "Grace > Conclusions" }))).toMatchObject({ code: "no_section" });
+  });
+  it("knows its chapter by number or title, however it is written", async () => {
+    for (const own of ["Chapter 9: Salt", "Chapter Nine", "9. Salt", "Chapter 9"]) expect(await under(["Chapter 5: Romans 9–11"], [own]).read(PART), own).toMatchObject({ text: "Part 2.", within: own });
+    for (const wanted of ["Common Grace", "Common Grace: Bread for all", "9 > Common Grace"]) expect(await under(["Chapter 9: Salt", "Common Grace: Bread for All (A. Writer)"]).read({ ...PART, section: `${wanted} > Conclusions` }), wanted).toMatchObject({ text: "Part 1." });
+    expect(await failure(() => under(["Common Grace", "Chapter 9"]).read({ ...PART, section: "9 > Common Grace > Conclusions" }))).toMatchObject({ code: "no_section" });
+  });
+  it("prefers the part directly under the chapter, and doubts one that is deeper", async () => {
+    expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toEqual(expect.not.objectContaining({ uncertain: expect.anything() }));
+    expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toMatchObject({ text: "Part 2." });
+    expect(await under(["Chapter 9", "Oil"]).read(PART)).toMatchObject({ within: "Oil", uncertain: [expect.stringContaining("another part can have the same heading")] });
+  });
+  it("does not take another section of the chapter for the part, and names a part with what it is under", async () => {
+    texts.result = { section: "The Argument So Far", above: ["Chapter 9: Salt"] };
+    list = { total: 1, results: [result(1, "PLAIN", "Conclusions")] };
+    expect(await failure(() => library().read(PART))).toMatchObject({ code: "no_section" });
+    texts.result = { section: "Preliminaries", above: ["Chapter 9: Salt"], under: ["Oil"] };
+    list = { total: 1, results: [result(1, "PLAIN", "Preliminaries")] };
+    expect(await library().read({ resource: "olives", section: "Chapter 9 > Preliminaries" })).toMatchObject({ onlyTheStart: expect.stringContaining("“Chapter 9 > Preliminaries > its heading”"), parts: ["Oil"] });
+  });
+  it("says when the section that opened has another heading", async () => {
+    list = { total: 1, results: [result(1, "PLAIN", "The bread of life")] };
+    texts.result = { section: "Olive oil and lamps" };
+    expect(await library().read({ resource: "olives", section: "The bread of life" })).toMatchObject({ section: "Olive oil and lamps", uncertain: [expect.stringContaining("not the one that was asked for")] });
+    texts.result = { section: "3. The Bread of Life" };
+    expect(await library().read({ resource: "olives", section: "The bread of life" })).not.toHaveProperty("uncertain");
+  });
+  it("says how many results it leaves out, also of a list that was read to its end", async () => {
+    list = { total: 9, results: Array.from({ length: 9 }, (_, i) => result(i + 1, "PLAIN", `Bread ${i}`)) };
+    expect(await library().search({ query: "bread" })).toMatchObject({ found: 9, partial: expect.stringContaining("3 more results fit") });
+    expect(await library().search({ query: "bread", resource: "olives", limit: 8 })).toMatchObject({ fitting: 9, partial: expect.stringContaining("1 more result fits") });
+    expect(await library().search({ query: "bread", limit: 9 })).not.toHaveProperty("partial");
+  });
+  it("says that a long section stops before the verse that was asked for", async () => {
+    texts["LLS:COMM"] = { wider: true, cutShort: true };
+    expect(await library().read({ resource: "LLS:COMM", passage: "Romans 8:28" })).toMatchObject({ stopsEarly: expect.stringContaining("too long to read at once") });
+  });
+  it("answers a client that is still there when another one, with the same question, has left", async () => {
+    let go = () => {};
+    const shelf = library({ read: async (id, place) => { calls.push(id); if (calls.length === 1) await new Promise<void>((done) => (go = done)); return { kind: "source_text", resourceId: id, title: "T", place: (place as { reference: string }).reference, wider: false, section: "", above: [], under: [], stopsAt: null, from: 0, text: "Text.", verses: [], notes: [], citation: "C", uncertain: [], identifiedBy: "citation", pages: { read: 1, total: 1 }, link: "", linkOpens: "place", tidied: true }; } });
+    const left = new AbortController(), ask = (passage: string, signal?: AbortSignal) => shelf.serve(() => shelf.read({ resource: "FTV", passage }), signal);
+    const first = ask("John 1:1"), gone = failure(() => ask("John 2:1", left.signal));
+    await new Promise((done) => setTimeout(done, 5));
+    left.abort();
+    const stays = ask("John 2:1");
+    await new Promise((done) => setTimeout(done, 5));
+    go();
+    expect([(await gone).code, await first, await stays]).toMatchObject(["cancelled", { place: "John 1:1" }, { place: "John 2:1" }]);
+  });
+  it("lets the reader ask whether there is time to look further for a result", async () => {
+    let asked: boolean[] = [];
+    const shelf = library({ readResult: async (_query, _found, options) => { asked.push(options!.goOn!()); clock += 60_000; asked.push(options!.goOn!()); throw new Stop("no_time", "Late."); } });
+    const { results: [{ result: handle }] } = await shelf.search({ query: "bread" }) as Answer;
+    expect((await failure(() => shelf.serve(() => shelf.read({ result: handle })))).code).toBe("no_time");
+    expect(asked).toEqual([true, false]);
   });
 });

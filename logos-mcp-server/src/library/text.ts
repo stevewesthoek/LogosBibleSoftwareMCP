@@ -348,6 +348,12 @@ export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
     return clean(out);
   };
   if (options.bible && !verses) uncertain.push(options.within !== undefined ? "Which verses these are is not certain, so they have no numbers." : "This book prints no verse numbers here, so the verses could not be checked.");
+  // A number that looks like those of the verses, but does not count on, can be that of a verse all the same.
+  if (verses) {
+    const inText = new Set(verses.flatMap((v) => v.letters)), looks = new Set(marks.filter(({ at }) => !inText.has(all[at])).map(({ look }) => look));
+    const left = marks.filter(({ at, look }) => look && look !== ANY && look !== "line" && looks.has(look) && inText.has(all[at]));
+    if (left.length) uncertain.unshift(`Some numbers in the text do not count on from the verse before (${left.slice(0, 3).map(({ verse }) => verse).join(", ")}), so other verses can be joined to that one.`);
+  }
   const noteText = clean(say(join(notes)));
   return {
     text: verses ? verses.map((v) => `${v.heading ? `${plain(v.heading, true)}\n` : ""}${v.verse}${v.to ? `–${v.to}` : ""}\u00a0${plain(v.letters, true)}`).join("\n") : plain(all, options.bible),
@@ -362,11 +368,14 @@ export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
 export function gaps(verses: PageText["verses"]): string[] {
   return verses.flatMap((v, i) => {
     const before = verses[i - 1];
-    return before?.chapter === v.chapter && v.verse !== (before.to ?? before.verse) + 1 ? [`This book gives no number to the verse before ${v.chapter}:${v.verse}.`] : [];
+    const from = before?.chapter === v.chapter ? (before.to ?? before.verse) + 1 : v.verse;
+    return from < v.verse ? [`This book gives no number to verse ${v.chapter}:${from}${from < v.verse - 1 ? ` to ${v.verse - 1}` : ""}. It can be left out, or in the text of the verse before.`] : [];
   });
 }
 
 const ANY = "any";
+/** The most verses that a Bible leaves out in one place, such as John 7:53 to 8:11. */
+const LEFT_OUT = 13;
 interface Verse { chapter: number; verse: number; to?: number; heading: Letter[] | null; letters: Letter[] }
 /** A number in the text, from `at` up to `end`. */
 interface Mark { at: number; end: number; chapter: number | null; verse: number; to?: number; look: string }
@@ -450,8 +459,14 @@ function splitVerses(all: Letter[], size: number, found: Mark[], chapter: number
   const count = (look: string) => {
     const list: Mark[] = [];
     let now = { chapter, verse: verse - 1 };
-    for (const n of found) {
-      if (n.look && n.look !== ANY && n.look !== look) continue;
+    const alike = found.filter((n) => !n.look || n.look === ANY || n.look === look);
+    // Some Bibles leave verses out. The numbers after that have to count on again, and the missing one may not come later.
+    const jumps = (i: number) => {
+      const n = alike[i], next = alike[i + 1];
+      return look !== "line" && n.look === look && (n.chapter ?? now.chapter) === now.chapter && n.verse > now.verse + 2 && n.verse <= now.verse + LEFT_OUT
+        && !!next && next.look === look && next.chapter === null && next.verse === (n.to ?? n.verse) + 1 && !alike.slice(i).some((other) => other.look === look && other.chapter === null && other.verse > now.verse && other.verse < n.verse);
+    };
+    for (const [i, n] of alike.entries()) {
       // The number of the first verse can still follow, behind the title of a psalm.
       const last = list[list.length - 1];
       if (last && !last.look && n.look && n.verse === 1 && (n.chapter ?? last.chapter) === last.chapter) { list[list.length - 1] = { ...n, chapter: last.chapter }; continue; }
@@ -460,7 +475,7 @@ function splitVerses(all: Letter[], size: number, found: Mark[], chapter: number
       const next = n.chapter === null || n.chapter === now.chapter ? now.chapter : n.chapter;
       // The text can start in the middle of verses that are printed together.
       const holds = !list.length && n.verse < verse && verse <= (n.to ?? 0);
-      if (next === now.chapter ? holds || n.verse === now.verse + 1 || (list.length > 0 && n.verse === now.verse + 2) : next === now.chapter + 1 && n.verse === 1) { list.push(n); now = { chapter: next, verse: n.to ?? n.verse }; }
+      if (next === now.chapter ? holds || n.verse === now.verse + 1 || (list.length > 0 && (n.verse === now.verse + 2 || jumps(i))) : next === now.chapter + 1 && n.verse === 1) { list.push(n); now = { chapter: next, verse: n.to ?? n.verse }; }
     }
     return list;
   };
