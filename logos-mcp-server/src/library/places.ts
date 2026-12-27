@@ -171,12 +171,19 @@ export function citesOther(citation: string, book: Named, library: Named[]): boo
     return its.some((word) => /\p{N}/u.test(word) && !wanted.has(word)) && its.every((word) => cited.has(word)) && surnames(authors).some((name) => cited.has(name));
   };
   if (library.some(volume)) return true;
-  const bibliographic = new Set(words(citation.replace(/\([^)]*\)/g, " ")));
+  const [leading, ...rest] = citation.split(",");
+  const leadingWords = words(leading);
+  const namesAuthor = rest.length && [book, ...library].some(({ authors }) => {
+    const names = new Set(words(authors));
+    return surnames(authors).some((name) => leadingWords.includes(name)) &&
+      leadingWords.every((word) => names.has(word));
+  });
+  const bibliographic = new Set(words((namesAuthor ? rest.join(",") : citation).replace(/\([^)]*\)/g, " ")));
   if (library.some(({ title, authors }) => {
     const rival = [...titleWords(title)];
     return rival.some((word) => !wanted.has(word)) &&
       rival.every((word) => bibliographic.has(word)) &&
-      surnames(authors).some((name) => bibliographic.has(name));
+      surnames(authors).some((name) => cited.has(name));
   })) return true;
   if (!own.length || byOwn) return false;
   if (alike.some((other) => surnames(other.authors).some((name) => cited.has(name)))) return true;
