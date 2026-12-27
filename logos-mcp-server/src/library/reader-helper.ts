@@ -387,11 +387,18 @@ case "close":
   if !added.isEmpty {
     requireFront()
     guard tabs.count == before.count + 1, added.count == 1, pressed(added[0]) else { fail("the opened tab could not be told from the others") }
-    guard wait(3, { Set(places(closeButtons())) == Set(before) ? true : nil }) != nil else { fail("the opened tab did not close") }
-  } else if tabs.count > before.count { fail("the opened tab could not be told from the others") }
+    guard wait(3, { places(closeButtons()) == before ? true : nil }) != nil else { fail("the original tabs could not be verified after closing the opened tab") }
+  } else if locations != before { fail("the original tabs could not be verified") }
   requireFront()
-  if away == "hidden" { _ = logos.hide() }
-  if away == "minimized" { _ = AXUIElementSetAttributeValue(mainWindow(), "AXMinimized" as CFString, kCFBooleanTrue) }
+  if away == "hidden" {
+    guard logos.isHidden || logos.hide(), wait(2, { logos.isHidden ? true : nil }) != nil else { fail("Logos did not return to its hidden state") }
+  }
+  if away == "minimized" {
+    let window = mainWindow()
+    func minimized() -> Bool { attribute(window, "AXMinimized") as? Bool == true }
+    guard minimized() || AXUIElementSetAttributeValue(window, "AXMinimized" as CFString, kCFBooleanTrue) == .success,
+          wait(2, { minimized() ? true : nil }) != nil else { fail("the Logos window did not return to its minimized state") }
+  }
   answer(["outcome": "done", "detail": ""])
 
 // Returns a tab of the owner's to where it was.
