@@ -176,7 +176,7 @@ export function citesOther(citation: string, book: Named, library: Named[]): boo
   const titleCouldBeAuthor = [...wanted].every((word) => authorWords.has(word));
   if ((!byOwn || titleCouldBeAuthor) && library.some(({ title, authors }) => {
     const rival = [...titleWords(title)];
-    return rival.some((word) => !wanted.has(word) && !authorWords.has(word)) &&
+    return rival.some((word) => !wanted.has(word)) &&
       rival.every((word) => bibliographic.has(word)) &&
       surnames(authors).some((name) => bibliographic.has(name));
   })) return true;

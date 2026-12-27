@@ -135,6 +135,12 @@ describe("places in books", () => {
     ]);
     expect(await code(() => reader.read("LLS:GRACE", PASSAGE))).toBe("wrong_book");
     expect(await code(() => reader.read("LLS:MERCY", PASSAGE))).toBe("read");
+    const second = fakeLogos({ confirmed: false, sheets: [sheet([[["Fixture text.", 12]]], "John Taylor, James (Portland: Harbor Press, 2020), 12.")] });
+    (second.reader as unknown as { deps: ReaderDeps }).deps.library = () => new Map([
+      ["LLS:JOHN", { title: "John", authors: "Fisher, James", type: "text.monograph.commentary" }],
+      ["LLS:JAMES", { title: "James", authors: "Taylor, John", type: "text.monograph.commentary" }],
+    ]);
+    expect(await code(() => second.reader.read("LLS:JOHN", PASSAGE))).toBe("wrong_book");
   });
 });
 
