@@ -216,7 +216,9 @@ function inLanguage(language: string): (book: FoundBook) => boolean {
 }
 
 /** One request of a client: until when something may be started for it, and whether the client has left. */
-interface Call { until: number; signal?: AbortSignal; requireAccess?: () => void }
+interface Call { until: number; signal?: AbortSignal; requireAccess?: () => void; cleanupUnverified: () => void }
+
+const CLEANUP_NOTICE = "The original Logos position or window state could not be verified. Check Logos for any remaining tab or changed position.";
 
 /** The owner's library, as assistants may use it: only reading, by the names people use, and within limits. */
 export class Library {
@@ -244,7 +246,8 @@ export class Library {
   /** Does all that one request asks. What waits for its turn is not started when the client has left, or would no longer get the answer. */
   async serve<T>(work: () => Promise<T> | T, signal?: AbortSignal, requireAccess?: () => void): Promise<T> {
     if (this.callsInFlight >= AT_ONCE) throw new Stop("busy", `There are already ${AT_ONCE} library requests in progress. Try again after one finishes.`);
-    const call = { until: this.deps.now() + START_WITHIN_MS, signal, requireAccess };
+    let tidied = true;
+    const call: Call = { until: this.deps.now() + START_WITHIN_MS, signal, requireAccess, cleanupUnverified: () => { tidied = false; } };
     this.checkCanOpen(call);
     this.callsInFlight++;
     try {
@@ -253,8 +256,15 @@ export class Library {
         this.checkCanOpen(call);
         const answer = await work();
         requireAccess?.();
-        return answer;
+        return !tidied && answer && typeof answer === "object" ? { ...answer, ...this.untidy(false) } : answer;
       });
+    } catch (error) {
+      if (!tidied && error instanceof Stop && !error.message.includes(CLEANUP_NOTICE)) {
+        const message = `${error.message} ${CLEANUP_NOTICE}`;
+        if (error instanceof Unclear) throw new Unclear(error.code, message, error.choices);
+        throw Object.assign(new Stop(error.code, message), { link: (error as { link?: string }).link });
+      }
+      throw error;
     } finally {
       this.callsInFlight--;
     }
@@ -471,7 +481,7 @@ export class Library {
     return { ...(uncertain.length ? { uncertain } : {}), ...this.untidy(text.tidied) };
   }
   private untidy(tidied: boolean): object {
-    return tidied ? {} : { notice: "Logos could not be left exactly as it was. A tab may still be open, or be at another place." };
+    return tidied ? {} : { notice: CLEANUP_NOTICE };
   }
 
   private readPlace(book: FoundBook, place: BookPlace, whole: boolean): Promise<ReadText> {
@@ -507,7 +517,7 @@ export class Library {
       const text = path.length > 1 ? await this.readPart(book, path, track) : await this.readHeading(book, heading, track);
       return { ...text, tidied: tidied && text.tidied };
     } catch (error) {
-      if (!tidied && error instanceof Stop) error.message += " The original Logos position or window state could not be verified.";
+      if (!tidied) this.calls.getStore()?.cleanupUnverified();
       throw error;
     }
   }
@@ -539,9 +549,9 @@ export class Library {
         }
         only = listed.complete && fitting.length === 1 && (selected.level === 0 || Boolean(catalogParent));
       }
-      // Many chapters have a “Conclusion”. With words from the title of the book, the search finds those of this book first.
-      if (!found?.own.length) found = await this.findHeading(book, words, telling(book.title), track);
-      if (!found.own.length && short && !fitting.length) found = await this.findHeading(book, words, [], track);
+      // A bare heading needs the broad search. A query narrowed by words in the
+      // book title can hide another section with the same heading.
+      if (!found?.own.length) found = await this.findHeading(book, words, [], track);
     }
     const { list, own } = found!, id = this.keepSearch(list.query, own, new Set([book.resourceId]));
     const choice = (results: SearchResult[]) => results.sort((a, b) => pageOf(a) - pageOf(b)).slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) }));
@@ -600,7 +610,7 @@ export class Library {
       matched.push(text);
     }
     if (matched.length > 1) throw new Unclear("several_sections", `Several parts match “${path.join(PATH)}”. Give a page to select one.`, matched.map(({ place }) => ({ place })));
-    if (matched.length) return { ...matched[0], alone: !list.query.includes(" AND ") && checked === fitting.length && isWhole(list) };
+    if (matched.length) return { ...matched[0], alone: /^heading:(?:"[^"]+"|[^\s]+)$/.test(list.query) && checked === fitting.length && isWhole(list) };
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
   }
 

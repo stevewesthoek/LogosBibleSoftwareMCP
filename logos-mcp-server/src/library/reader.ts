@@ -40,7 +40,7 @@ export interface ReaderDeps {
 }
 
 interface OwnerMonitor { marker: string; active: () => boolean; close: () => Promise<void> }
-export type VisitGuard = (() => void) & { until?: number; signal?: AbortSignal };
+export type VisitGuard = (() => void) & { until?: number; signal?: AbortSignal; cleanupUnverified?: () => void };
 
 export interface ReadOptions {
   /** The place itself, or the whole section that it is in. */
@@ -220,7 +220,7 @@ export class LibraryReader {
    */
   async readResult(query: string, result: SearchResult, options: { scope?: "section"; /** A part below a chapter. It starts halfway a page, so the page itself does not lead to it. */ part?: boolean; /** Asked before each further visit to Logos. */ goOn?: () => boolean; beforeOpen?: VisitGuard } = {}): Promise<ResultText> {
     const wanted = plainQuery(query), { goOn = () => true } = options, late = () => new Stop("no_time", "There was no time left to look further for this result. Ask again with the same result, or read its page.");
-    let visited = false;
+    let visited = false, tidied = true;
     if (result.resourceId && !options.part) {
       // In a Bible, the passage says more than the page.
       const passageFirst = isBible(this.deps.library().get(result.resourceId)?.type ?? "");
@@ -233,9 +233,10 @@ export class LibraryReader {
         try {
           visited = true;
           const text = await this.read(result.resourceId, place, { pages: options.scope ? MOST_PAGES : SECTION_PAGES, scope: options.scope, beforeOpen: options.beforeOpen }), at = findSnippet(text.text, result.snippet.text);
+          tidied &&= text.tidied;
           // A page can start in the section before the one that was found.
           if (options.scope && !sameHeading(text.section, result.heading)) continue;
-          if (at !== null) return { ...text, context: around(text.text, at, CONTEXT), matched: true };
+          if (at !== null) return { ...text, context: around(text.text, at, CONTEXT), matched: true, tidied };
         } catch (error) {
           if (!(error instanceof Stop) || !["wrong_place", "wrong_text", "not_read"].includes(error.code)) throw error;
         }
@@ -249,7 +250,7 @@ export class LibraryReader {
       throw new Stop("wrong_place", "Logos did not open the verified section of this search result.");
     }
     if (at === null) throw new Stop("wrong_place", "The words of this search result could not be verified in the opened text. Give the exact page, passage or headword if you know it.");
-    return { ...text, context: around(text.text, at, CONTEXT), matched: true };
+    return { ...text, context: around(text.text, at, CONTEXT), matched: true, tidied: tidied && text.tidied };
   }
 
   /** Opens a result from the list, and reads the section that it is in. */
@@ -342,6 +343,7 @@ export class LibraryReader {
           return { arrived, settled, tabs, away };
         });
         const { value, tidied } = await this.within({ tabs: String(tabs), away: String(away), mine: "" }, async (later) => ({ opened: null, ...stateOf(await Promise.all(arrived.map((watch) => watch(later)))) }), work);
+        if (!settled) beforeOpen?.cleanupUnverified?.();
         return { value, tidied: tidied && settled };
       });
     } finally {
@@ -371,7 +373,11 @@ export class LibraryReader {
         interrupted = isObstacle(error);
         throw error;
       } finally {
-        tidied = !interrupted && await this.putBack(left);
+        try {
+          tidied = !interrupted && await this.putBack(left);
+        } finally {
+          if (!tidied) this.visitContext.getStore()?.guard?.cleanupUnverified?.();
+        }
       }
     })();
     return { value, tidied };

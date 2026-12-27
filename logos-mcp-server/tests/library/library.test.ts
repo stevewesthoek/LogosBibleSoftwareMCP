@@ -453,6 +453,15 @@ describe("reading", () => {
     texts.result = { above: ["Part Two: Sea"] };
     expect(await failure(() => library({ search }).read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({ code: "wrong_place" });
   });
+  it("discloses failed native cleanup even when the read refuses", async () => {
+    const shelf = library({ read: async (_id, _place, options) => {
+      options?.beforeOpen?.cleanupUnverified?.();
+      throw new Stop("wrong_place", "The page could not be verified.");
+    } });
+    expect(await failure(() => shelf.serve(() => shelf.read({ resource: "FTV", passage: "Romans 8:28" })))).toMatchObject({
+      code: "wrong_place", message: expect.stringContaining("position or window state could not be verified"),
+    });
+  });
   it("discloses an unverified cleanup from the chapter catalogue even when the final read tidies", async () => {
     list = { total: 1, results: [result(1, "PLAIN", "Chapter 9: Salt")] };
     const catalogue = [{ title: "Chapter 9: Salt", level: 0 }];
@@ -479,7 +488,7 @@ describe("reading", () => {
     const none = async () => { calls.push("headings"); throw new Stop("not_read", "Logos did not answer"); };
     calls.length = 0;
     expect(await library({ headings: none }).read({ resource: "olives", section: "oars" })).toMatchObject({ kind: "source_text" });
-    expect(calls).toEqual(["headings", "headings", 'search heading:oars AND (olives OR bread) 8', 'result 1 of heading:oars AND (olives OR bread) whole']);
+    expect(calls).toEqual(["headings", "headings", 'search heading:oars 8', 'result 1 of heading:oars whole']);
   });
   it("tells the headings that every chapter has apart by their pages", async () => {
     headings = [{ title: "Chapter 1: Nets", level: 0 }];
@@ -806,7 +815,7 @@ describe("what the second review found", () => {
     }
   });
   it("requires the consecutive path to the immediate parent", async () => {
-    expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toEqual(expect.not.objectContaining({ uncertain: expect.anything() }));
+    expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toHaveProperty("uncertain");
     expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toMatchObject({ text: "Part 2." });
     expect(await failure(() => under(["Chapter 9", "Oil"]).read(PART))).toMatchObject({ code: "no_section" });
     expect(await failure(() => under(["Chapter 9", "Appendix", "Methods"]).read({ ...PART, section: "Chapter 9 > Methods > Conclusions" }))).toMatchObject({ code: "no_section" });

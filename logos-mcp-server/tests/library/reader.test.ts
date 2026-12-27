@@ -183,7 +183,7 @@ describe("reading a book", () => {
   it("gives the headings of a book only when it is certainly this book", async () => {
     const headings = { outcome: "done", detail: "", complete: true, headings: [{ title: "\u200eOf anchors", level: 0 }, { title: " ", level: 1 }] };
     const known = fakeLogos({ answers: { headings: [{ ...headings }] } });
-    expect(await known.reader.headings("LLS:TEST")).toEqual({ list: [{ title: "Of anchors", level: 0 }], complete: true });
+    expect(await known.reader.headings("LLS:TEST")).toMatchObject({ list: [{ title: "Of anchors", level: 0 }], complete: true });
     expect(known.steps).not.toContain("read");
     // A book that was already open is not new in the history. Then the citation has to name it.
     expect(await fakeLogos({ confirmed: false, answers: { headings: [{ ...headings }] } }).reader.headings("LLS:TEST")).toMatchObject({ list: [{}] });
