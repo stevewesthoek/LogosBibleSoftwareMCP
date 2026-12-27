@@ -94,12 +94,11 @@ From version 1.5.0, the notes connection also has four tools that read the
 logos-notes library chatgpt on
 ```
 
-With both connections enabled, choose **Logos Notes** for owned editions, searches inside books, and cited reads and comparisons. The read-only connection searches personal study material. In a fresh chat, ask for a named owned translation or book and check that the call uses `read_library` or `compare_library_passage` under Logos Notes. If the client routes to a different tool, name the connection in the request.
+**Logos Notes** provides owned-book reads, personal study retrieval and approval-gated note changes through one connection. Use `get_study_context` for passage or topic context, `search_personal_studies` to search notes, highlights and clippings together, and `health` for provider diagnostics. In a fresh chat, verify that these tools and `read_library` appear under Logos Notes before disabling the separate read-only Business connection.
 
 From then on, the text ChatGPT asks for goes to that account. To search inside books, or read by the name of a chapter, also allow
 `Logos Notes` under System Settings > Privacy & Security > Screen Recording. If ChatGPT
-does not see the new tools after an update, let it load the tools of the connection again. If the read-only connection
-is also on, ask for “my Logos library” or turn that connection off in the chat: ChatGPT can otherwise look in your notes instead.
+does not see the new tools after an update, refresh the Logos Notes connection’s tool list and start a fresh chat.
 
 ### Personal accounts
 

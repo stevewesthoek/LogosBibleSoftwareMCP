@@ -3,6 +3,7 @@
 // changes to notes. It listens on this Mac only, answers nobody without a secret, and
 // cannot approve anything: the owner's window is the same as for local clients.
 import { createLibrary, type Library } from "../library/library.js";
+import { registerProviderTools } from "../tools/provider-tools.js";
 import { startHttpTransport } from "../transports/start.js";
 import { CONNECTIONS, identify } from "./remote-access.js";
 import { ChangeRequests } from "./requests.js";
@@ -20,7 +21,11 @@ export async function startRemote(dir: string, requests: ChangeRequests, port = 
     sessionKey: (request) => request.headers.authorization,
     authorize: (request) => {
       const connection = identify(dir, request.headers.authorization);
-      return connection && (() => createNotesServer({ requests, library, source: CONNECTIONS[connection], remote: true }));
+      return connection && (() => {
+        const server = createNotesServer({ requests, library, source: CONNECTIONS[connection], remote: true });
+        registerProviderTools(server);
+        return server;
+      });
     },
   });
 }

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import Database from "better-sqlite3";
+import { openDb } from "../services/db.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BIBLIA_API_KEY, DB_PATHS, LOGOS_CATALOG_DIR, LOGOS_DATA_DIR } from "../config.js";
@@ -43,7 +43,7 @@ export function getProviderHealthReport() {
   let sqliteReadable = false;
   if (readableDatabase) {
     try {
-      const db = new Database(readableDatabase, { readonly: true, fileMustExist: true });
+      const db = openDb(readableDatabase);
       try {
         db.prepare("SELECT 1").get();
         sqliteReadable = true;

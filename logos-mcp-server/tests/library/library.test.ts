@@ -13,6 +13,7 @@ import type { BookPlace } from "../../src/library/places.js";
 import type { ReadText } from "../../src/library/reader.js";
 import type { SearchResult } from "../../src/library/results.js";
 import { grantAccess } from "../../src/writer/remote-access.js";
+import { createRemoteReadOnlyMcpServer } from "../../src/tools/remote-profile.js";
 import { startRemote } from "../../src/writer/remote.js";
 import { createNotesServer } from "../../src/writer/server.js";
 import type { ChangeRequests } from "../../src/writer/requests.js";
@@ -661,7 +662,7 @@ describe("the library tools", () => {
     expect(names).toEqual(expect.arrayContaining(["find_resources", "search_library", "read_library", "compare_library_passage"]));
     expect(names).toHaveLength(20);
     // These are of the study server, which can be connected at the same time.
-    const others = ["get_bible_text", "compare_passages", "read_resource_at", "get_library_catalog", "search_personal_studies", "get_study_context"];
+    const others = ["get_bible_text", "compare_passages", "read_resource_at", "get_library_catalog"];
     // Some clients show the model only this much of it.
     expect(client.getInstructions()!.slice(0, 120)).toMatch(/Reads and searches .*books: Bibles, commentaries, dictionaries.*notes/);
     for (const other of others) { expect(names).not.toContain(other); expect(client.getInstructions()).toContain(other); }
@@ -754,6 +755,35 @@ describe("the library tools", () => {
     finish();
     await Promise.all([closing, reading]);
     expect(await failure(() => mine.read({ resource: "FTV", passage: "John 2" }))).toMatchObject({ code: "closing" });
+  });
+  it("exposes all read-only study tools through the authenticated Business endpoint", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "logos-unified-"));
+    const http = await startRemote(dir, {} as ChangeRequests, 0, library());
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    const legacy = new Client({ name: "test", version: "1" });
+    const unified = new Client({ name: "test", version: "1" });
+    try {
+      const url = new URL(`http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`);
+      const authorization = readFileSync(grantAccess(dir, "business"), "utf8").trim();
+      await Promise.all([
+        createRemoteReadOnlyMcpServer().connect(far),
+        legacy.connect(near),
+        unified.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization } } })),
+      ]);
+      const expected = (await legacy.listTools()).tools;
+      const actual = (await unified.listTools()).tools;
+      expect(actual).toHaveLength(23);
+      expect(expected.map(({ name }) => name)).toEqual(["get_study_context", "search_personal_studies", "health"]);
+      expect(actual.filter(({ name }) => expected.some((tool) => tool.name === name))).toEqual(expected);
+      expect(await call(unified, "get_study_context", { passage: "Romans 8:28", include: [] })).toMatchObject({
+        isError: false, value: { items: [] },
+      });
+      expect(await call(unified, "search_personal_studies", { query: " " })).toMatchObject({ isError: true });
+    } finally {
+      await Promise.all([unified.close(), legacy.close()]);
+      http.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it("cancels a queued HTTP tool call in the same authenticated MCP session", async () => {
     settings.chatgpt = true;
