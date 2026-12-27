@@ -645,6 +645,29 @@ describe("the library tools", () => {
       await client.close();
     }
   });
+  it("does not disclose private section choices in a refusal after remote access is revoked", async () => {
+    settings.chatgpt = true;
+    let finish!: () => void, entered = false;
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    const mine = library({ headings: async () => {
+      entered = true;
+      await wait;
+      return { list: [{ title: "Hidden Heading One", level: 0 }, { title: "Hidden Heading Two", level: 0 }], complete: true };
+    } });
+    const client = await connect(true, mine);
+    try {
+      const active = call(client, "read_library", { resource: "olives", section: "Hidden Heading" });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      settings.chatgpt = false;
+      finish();
+      const response = await active;
+      expect(response).toMatchObject({ isError: true, value: { reason: "chatgpt_off" } });
+      expect(response.value).not.toHaveProperty("choices");
+    } finally {
+      finish();
+      await client.close();
+    }
+  });
   it("answers the endpoint of ChatGPT only with its secret, and knows a search in the next request", async () => {
     const dir = mkdtempSync(join(tmpdir(), "logos-remote-")), http = await startRemote(dir, {} as ChangeRequests, 0, library());
     try {

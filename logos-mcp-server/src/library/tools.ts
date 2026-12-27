@@ -28,6 +28,11 @@ export function registerLibraryTools(server: McpServer, library: Library, remote
       requireAccess?.();
       return reply(await library.serve(work, signal, requireAccess));
     } catch (error) {
+      try {
+        requireAccess?.();
+      } catch (accessError) {
+        return reply({ kind: "refused", ...refusal(accessError) }, true);
+      }
       return reply({ kind: "refused", ...refusal(error) }, true);
     }
   };
