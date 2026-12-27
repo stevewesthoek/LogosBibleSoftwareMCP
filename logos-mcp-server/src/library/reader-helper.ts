@@ -33,6 +33,8 @@ func elsewhere() -> Never {
   answer(["outcome": "elsewhere", "detail": "Logos has no window on the desktop in use"])
 }
 func requireWindow() { if windows().isEmpty { elsewhere() } }
+/** Whether the screen is locked. macOS then keeps windows from being drawn, and nothing says how Logos answers. */
+func locked() -> Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
 /** Everything in the Print/Export window, without the rows of its long list of sections and the text on its pages. */
 func parts(_ window: AXUIElement) -> [AXUIElement] {
   var stack = [window], found: [AXUIElement] = []
@@ -128,7 +130,7 @@ func closeExport(_ window: AXUIElement) {
 }
 
 /**
- * The section that the preview starts from, as the list of sections ticks it, and the headings directly under it.
+ * The section that the preview starts from, as the list of sections ticks it, the headings that it is under, and those directly under it.
  * Their text is not in the preview. Nothing when the list does not say it in time: the text can be read all the same.
  */
 func contents(_ window: AXUIElement) -> [String: Any] {
@@ -141,21 +143,29 @@ func contents(_ window: AXUIElement) -> [String: Any] {
     }
     return nil
   }) else { return [:] }
-  guard let triangle = inside(row, "AXDisclosureTriangle") else { return ["section": title(row), "under": [String]()] }
+  var above: [String] = [], depth = level(row)
+  let listed = rows()
+  guard let own = listed.firstIndex(where: { CFEqual($0, row) }) else { return [:] }
+  for prior in listed[..<own].reversed() where depth > 0 {
+    if Date() > until { return ["section": title(row)] }
+    let its = level(prior)
+    if its < depth { above.insert(title(prior), at: 0); depth = its }
+  }
+  guard let triangle = inside(row, "AXDisclosureTriangle") else { return ["section": title(row), "above": above, "under": [String]()] }
   if attribute(triangle, "AXValue") as? Int != 1 {
     let before = rows().count
     requireFront()
-    guard pressed(triangle), wait(2, { rows().count > before ? true : nil }) != nil else { return ["section": title(row)] }
+    guard pressed(triangle), wait(2, { rows().count > before ? true : nil }) != nil else { return ["section": title(row), "above": above] }
   }
   var under: [String] = []
   let all = rows()
-  guard let at = all.firstIndex(where: { CFEqual($0, row) }) else { return ["section": title(row)] }
+  guard let at = all.firstIndex(where: { CFEqual($0, row) }) else { return ["section": title(row), "above": above] }
   for next in all[(at + 1)...] {
-    if Date() > until { return ["section": title(row)] }
+    if Date() > until { return ["section": title(row), "above": above] }
     if level(next) <= level(row) { break }
     if level(next) == level(row) + 1 { under.append(title(next)) }
   }
-  return ["section": title(row), "under": under]
+  return ["section": title(row), "above": above, "under": under]
 }
 
 /** Command and a key, sent to Logos alone. */
@@ -228,6 +238,7 @@ switch command {
 case "open":
   let link = value("link")
   guard background, link.range(of: "^(logosres:[^;]+|logos4:Search;kind=Books;q=[^;]+$)", options: .regularExpression) != nil, let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link is not one to a book or a search") }
+  if locked() { answer(["outcome": "locked", "detail": "the Mac is locked"]) }
   requireWindow()
   let main = mainWindow()
   let away = logos.isHidden ? "hidden" : attribute(main, "AXMinimized") as? Bool == true ? "minimized" : ""

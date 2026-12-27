@@ -50,6 +50,8 @@ export interface ReadText extends PageText {
   wider: boolean;
   /** The heading of the section that the text is, or starts in. Empty when a place alone was read, or Logos did not name it. */
   section: string;
+  /** The headings that this section is under, the highest first. Null when Logos did not say. */
+  above: string[] | null;
   /** The headings directly under that section. Their text is not in this one. Null when it is not known whether there are any. */
   under: string[] | null;
   /** Where in the text the place that was asked for starts. */
@@ -89,8 +91,9 @@ interface Left { tabs: string; away: string; mine: string; moved: boolean }
 /** Logos adds marks for the direction of the text, which nobody sees. */
 const unmarked = (text: unknown) => String(text ?? "").replace(/[\u200e\u200f\u202a-\u202e]/g, "").trim();
 /** What the list of sections said. */
-function contentsOf(read: HelperReply): { section: string; under: string[] | null } {
-  return { section: unmarked(read.section), under: Array.isArray(read.under) ? read.under.map(unmarked).filter(Boolean) : null };
+function contentsOf(read: HelperReply): { section: string; above: string[] | null; under: string[] | null } {
+  const list = (value: unknown) => (Array.isArray(value) ? value.map(unmarked).filter(Boolean) : null);
+  return { section: unmarked(read.section), above: list(read.above), under: list(read.under) };
 }
 
 /** Something that passes: the owner is in Logos, or on another desktop. */
@@ -310,9 +313,9 @@ export class LibraryReader {
     if (!wider && !isPlace(shown, place)) throw new Stop("wrong_place", identifiedBy && shown ? `“${title}” opened at “${shown}”, which is not the place that was asked for.` : `Logos did not open “${title}” at this place.`);
     if (!identifiedBy) throw new Stop("wrong_book", `The text that Logos showed is not certainly from “${title}”.`);
     if (range && !whole) checkVerses(found, range, sheets.length < total);
-    const { section, under } = contentsOf(read), own = whole || likeness(section, shown) > 0.9;
+    const { section, above, under } = contentsOf(read), own = whole || likeness(section, shown) > 0.9;
     const from = start ? Math.max(0, found.text.indexOf(this.assembled(start, { bible: false }).text.slice(0, 60))) : 0;
-    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", under: own ? under : null, from, ...found, citation: found.citation || title, identifiedBy, pages: { read: sheets.length, total }, link, linkOpens: "place", tidied };
+    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: own ? under : null, from, ...found, citation: found.citation || title, identifiedBy, pages: { read: sheets.length, total }, link, linkOpens: "place", tidied };
   }
 
   private assembled(read: HelperReply, options: Parameters<typeof assemble>[1]): PageText {
@@ -384,6 +387,7 @@ export class LibraryReader {
     const reply = await helper(command, request);
     if (reply.outcome === "done") return reply;
     if (reply.outcome === "in_use") throw new Stop("in_use", "The owner is using Logos. Try again when they are done.");
+    if (reply.outcome === "locked") throw new Stop("mac_locked", "The Mac is locked. Books can be read when it is unlocked.");
     if (reply.outcome === "elsewhere") throw new Stop("other_desktop", "Logos is not on the desktop (Space) in use. It can stay behind other windows there. Move it, or go to its desktop, and try again.");
     if (reply.outcome === "no_permission") throw new Stop("no_permission", "Searching needs the Screen Recording permission of macOS. Reading a book at a known place works without it.");
     throw new Stop("not_read", `${trouble}: ${reply.detail}.`);

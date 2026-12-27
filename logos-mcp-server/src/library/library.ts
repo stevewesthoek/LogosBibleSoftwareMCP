@@ -89,6 +89,14 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
   throw new Unclear("not_owned", `No book in the library is certainly “${name}”. ${close.length ? "Nothing was read in its place. The closest ones are listed." : "Use find_resources to see what there is."}`, close);
 }
 
+/** Between a heading and one that is under it. */
+const PATH = " > ";
+/** “Chapter 9” says enough for “Chapter 9: Rope and Tar”. */
+const shortName = (title: string) => /^(?:chapter|part) [\p{L}\p{N}]+(?=[:.])/iu.exec(title)?.[0] ?? title;
+/** Parts with the same heading that are opened to find the right one. */
+const TRIES = 3;
+const pageOf = ({ places }: { places: BookPlace[] }) => places.reduce((n, place) => (place.kind === "page" ? Number(place.page) || n : n), 0);
+
 const TOGETHER = "This book treats the passage together with the verses around it. The text starts where that part starts.";
 /** Headings below a section that one answer names. */
 const PARTS = 40;
@@ -116,6 +124,7 @@ export function cut(text: string, from: number, most: number): { text: string; t
   return { text: piece.slice(0, to), to: from + to };
 }
 
+const resultsLeft = (total: number | null, shown: number) => (total === null ? "There are many more." : `There are ${total - shown} more.`);
 const placeName = (place?: BookPlace) => (!place ? undefined : place.kind === "bible" ? place.reference : place.kind === "page" ? `page ${place.page}` : place.headword);
 
 const LANGUAGES = new Intl.DisplayNames("en", { type: "language" });
@@ -169,11 +178,15 @@ export class Library {
     if (allowed && !allowed.size) throw new Stop("not_owned", `The library has no books of the type “${type}”.`);
     const list = await this.work(() => this.deps.reader.search(query, { screens: allowed ? FILTERED_SCREENS : Math.min(SCREENS, Math.ceil(limit / PER_SCREEN)) }));
     const fitting = list.results.filter((result) => !allowed || (result.resourceId !== null && allowed.has(result.resourceId)));
-    const id = this.keepSearch(list.query, list.results), shown = fitting.slice(0, limit);
+    const id = this.keepSearch(list.query, list.results), shown = fitting.slice(0, limit), all = list.total !== null && list.results.length >= list.total;
     return {
       kind: "approximate_snippets", note: "Not book text. Headings, snippets and places were recognised from the screen. They show where to read and must not be quoted. Read one with read_library and its result.",
       query: list.query, searched: list.scope, ...(books && resource ? { onlyIn: books[0].title } : type ? { onlyIn: type } : {}),
-      found: list.total ?? "more than Logos lists", looked: list.results.length,
+      found: list.total ?? "more than Logos counts", looked: list.results.length,
+      ...(allowed ? { fitting: fitting.length } : {}),
+      ...(all ? {} : { partial: allowed
+        ? `Logos lists the results of the whole library together, and only the first ${list.results.length} were looked through. ${resource ? "This book" : "These books"} can have more. Do not say that this is all, or that there is nothing.`
+        : `These are the first results. ${resultsLeft(list.total, shown.length)}` }),
       results: shown.map((result) => ({
         result: `${id}-${result.rank}`, title: result.title, ...(result.resourceId ? {} : { bookUncertain: true }), heading: result.heading, snippet: result.snippet.text,
         ...(result.places.length ? { place: placeName(result.places[0]) } : {}), ...(result.link ? { link: result.link } : {}),
@@ -236,7 +249,7 @@ export class Library {
       } catch (error) {
         unavailable.push({ asked: book.title, ...refusal(error) });
         // These would stop the other books too.
-        if (error instanceof Stop && ["in_use", "other_desktop", "busy"].includes(error.code)) { later.push(...books.slice(books.indexOf(book) + 1).map(({ title }) => title)); break; }
+        if (error instanceof Stop && ["in_use", "other_desktop", "mac_locked", "busy"].includes(error.code)) { later.push(...books.slice(books.indexOf(book) + 1).map(({ title }) => title)); break; }
       }
     }
     // Short texts leave their room to the longer ones.
@@ -283,13 +296,14 @@ export class Library {
   }
 
   private source(text: ReadText, kind = true): object {
-    return { ...(kind ? { kind: text.kind } : {}), title: text.title, id: text.resourceId, ...(text.place ? { place: text.place } : {}), ...(text.section && text.section !== text.place ? { section: text.section } : {}), citation: text.citation, link: text.link, ...(text.linkOpens === "book" ? { linkOpens: "the book, not this place" } : {}) };
+    return { ...(kind ? { kind: text.kind } : {}), title: text.title, id: text.resourceId, ...(text.place ? { place: text.place } : {}), ...(text.section && text.section !== text.place ? { section: text.section } : {}), ...(text.section && text.above?.length ? { within: text.above[text.above.length - 1] } : {}), citation: text.citation, link: text.link, ...(text.linkOpens === "book" ? { linkOpens: "the book, not this place" } : {}) };
   }
 
   /** An introduction may not pass for the whole article or chapter. */
-  private below({ under }: ReadText): object {
+  private below({ section, under }: ReadText): object {
+    if (under === null && section) return { partsUnknown: "Logos did not say whether there are parts below this heading. Do not take this for the whole." };
     if (!under?.length) return {};
-    return { onlyTheStart: "This is only the text directly under this heading. The parts below it are not in it. Read those you need by section.", parts: [...under.slice(0, PARTS), ...(under.length > PARTS ? [`And ${under.length - PARTS} more.`] : [])] };
+    return { onlyTheStart: `This is only the text directly under this heading. The parts below it are not in it. Read those you need by section, each as “${shortName(section)}${PATH}its heading”. For the whole, read every part, and the parts that those have.`, parts: [...under.slice(0, PARTS), ...(under.length > PARTS ? [`And ${under.length - PARTS} more.`] : [])] };
   }
 
   private doubts(text: ReadText | ResultText): object {
@@ -322,6 +336,8 @@ export class Library {
 
   /** A chapter or section by its heading, which Logos finds in all books at once. */
   private async readSection(book: FoundBook, heading: string): Promise<ResultText> {
+    const path = heading.split(/\s+[>›]\s+/).map((part) => part.trim()).filter(Boolean);
+    if (path.length > 1) return this.readPart(book, path);
     const words = heading.replace(/["“”:]/g, " ").replace(/\s+/g, " ").trim();
     if (!/[\p{L}\p{N}]/u.test(words)) throw new Stop("unclear_place", "Give the heading of the chapter or section, or a few words of it.");
     // “Chapter 9” or “Introduction” is a heading of many books, so a search finds those of others first. The book itself knows what it calls it.
@@ -346,9 +362,30 @@ export class Library {
     if (!own.length && listed.length) throw new Unclear("no_section", `“${book.title}” has no heading “${heading}” that can be opened. Its highest headings are in choices. Ask for one of them, or give a page.`, highest(listed).map(({ title }) => ({ section: title })));
     if (!own.length) throw new Stop("no_section", `${list.total !== null && list.results.length >= list.total ? "No" : "Among the results that Logos lists first, no"} heading in “${book.title}” has “${words}”. Give the exact words of the heading, or use search_library with this resource, or a page.`);
     const exact = own.filter((result) => likeness(result.heading, list.query.replace(/^heading:/, "").replace(/ AND .*$/, "")) > 0.9), [first, ...others] = exact.length ? exact : own, id = this.keepSearch(list.query, list.results);
-    const page = ({ places }: SearchResult) => places.reduce((n, place) => (place.kind === "page" ? Number(place.page) || n : n), 0);
-    if (others.length) throw new Unclear("several_sections", `More than one heading in “${book.title}” has “${words}”. Read one of these with its result.`, [first, ...others].sort((a, b) => page(a) - page(b)).slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
+    if (others.length) throw new Unclear("several_sections", `More than one heading in “${book.title}” has “${words}”. Read one of these with its result.`, [first, ...others].sort((a, b) => pageOf(a) - pageOf(b)).slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
     return this.readResult(`${id}-${first.rank}`, true);
+  }
+
+  /** A part under a chapter or article. Other chapters can have the same heading, so what counts is what the book itself says that the part is under. */
+  private async readPart(book: FoundBook, path: string[]): Promise<ResultText> {
+    const started = this.deps.now(), name = path[path.length - 1], parents = path.slice(0, -1);
+    const { list, own } = await this.findHeading(book, name, true), fitting = own.filter((result) => likeness(result.heading, name) > 0.9);
+    const id = this.keepSearch(list.query, list.results), from = fitting.length > 1 ? await this.startOf(book, parents[parents.length - 1]) : 0;
+    const after = (result: SearchResult) => (pageOf(result) >= from ? 0 : 1);
+    fitting.sort((a, b) => after(a) - after(b) || pageOf(a) - pageOf(b));
+    for (const result of fitting.slice(0, TRIES)) {
+      if (this.deps.now() - started > START_WITHIN_MS) break;
+      const text = await this.readResult(`${id}-${result.rank}`, true);
+      if (text.above && parents.every((parent) => text.above!.some((title) => headingsLike(parent, [{ title, level: 0 }]).length > 0))) return text;
+    }
+    throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? "Parts with this heading are in choices. Read one with its result, and see in within what it is under." : "Use a heading as it is given in parts."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
+  }
+
+  /** The page where a chapter starts, or 0 when that is not known. */
+  private async startOf(book: FoundBook, heading: string): Promise<number> {
+    const [title = heading] = headingsLike(heading, await this.headingsOf(book)).map(({ title }) => title);
+    const { own } = await this.findHeading(book, title.replace(/ *\([^)]*\)$/, ""));
+    return own.length ? pageOf(own[0]) : 0;
   }
 
   private async findHeading(book: FoundBook, heading: string, near = false): Promise<{ list: LibrarySearch; own: SearchResult[] }> {

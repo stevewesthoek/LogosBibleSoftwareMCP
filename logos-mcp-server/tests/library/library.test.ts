@@ -51,7 +51,7 @@ beforeEach(() => {
 
 function library(change: Partial<LibraryDeps["reader"]> = {}): Library {
   const text = (id: string, place: string, own?: Partial<ReadText>): ReadText => ({
-    kind: "source_text", resourceId: id, title: BOOKS.find((b) => b.resourceId === id)!.title, place, wider: false, section: "", under: null, from: 0, text: `Text of ${id}.`, verses: [], notes: [], citation: `Cited ${id}`, uncertain: [],
+    kind: "source_text", resourceId: id, title: BOOKS.find((b) => b.resourceId === id)!.title, place, wider: false, section: "", above: null, under: null, from: 0, text: `Text of ${id}.`, verses: [], notes: [], citation: `Cited ${id}`, uncertain: [],
     identifiedBy: "citation", pages: { read: 1, total: 1 }, link: `link ${id}`, linkOpens: "place", tidied: true, ...own,
   });
   return new Library({

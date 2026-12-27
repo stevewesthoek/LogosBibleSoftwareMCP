@@ -45,7 +45,7 @@ export function registerLibraryTools(server: McpServer, library: Library, remote
 
   server.registerTool("search_library", {
     title: "Search inside the library",
-    description: "Searches the text of all the user's Logos books and returns the best places, with book, heading and an approximate snippet. Use it to find what the library says about a subject. The snippets are recognised from the screen: read a place with read_library and its result before quoting it. In the answer, found is how many results Logos has, and looked how many of them were looked through. Takes about 5 to 15 seconds.",
+    description: "Searches the text of all the user's Logos books and returns the best places, with book, heading and an approximate snippet. Use it to find what the library says about a subject. The snippets are recognised from the screen: read a place with read_library and its result before quoting it. In the answer, found is how many results Logos has, and looked how many of them were looked through. partial says that there can be more, which matters most with resource or type. Takes about 5 to 15 seconds.",
     inputSchema: {
       query: z.string().min(1).max(200).describe('Key words that the books would use, not a question. "a phrase", AND, OR, NOT, word NEAR word and heading:word work too. Join heading:word to other words with AND'),
       resource: name.optional().describe("Only results from this book: its title, abbreviation or id"),
@@ -57,13 +57,13 @@ export function registerLibraryTools(server: McpServer, library: Library, remote
 
   server.registerTool("read_library", {
     title: "Read from a book",
-    description: "Returns the exact text of one place in a book the user owns, with citation and Logos link: a Bible passage, a commentary on a passage, a page, a dictionary or lexicon entry, a chapter or section, or a search result. Give the book and exactly one place. Logos shows one place at a time, so ask for at most four at once. It never answers from another book or place than was asked for; if it cannot read this one, it says why. A chapter or long article can have parts below its heading: onlyTheStart says so and names them, and each is read by section. uncertain names lines whose letters or order could not be confirmed. Takes about 5 to 20 seconds.",
+    description: "Returns the exact text of one place in a book the user owns, with citation and Logos link: a Bible passage, a commentary on a passage, a page, a dictionary or lexicon entry, a chapter or section, or a search result. Give the book and exactly one place. Logos shows one place at a time, so ask for at most four at once. It never answers from another book or place than was asked for; if it cannot read this one, it says why. A chapter or long article can have parts below its heading: onlyTheStart says so and names them. Read each by section as “Chapter 9 > its heading”, because other chapters can have the same headings. uncertain names lines whose letters or order could not be confirmed. Takes about 5 to 20 seconds.",
     inputSchema: {
       resource: name.optional().describe("The book: its title, abbreviation such as ESV, or id. Not needed with result. Without it, a passage is read in the user's most used Bible"),
       passage: passage.optional().describe("A Bible passage, such as Romans 8:28-30 or Psalm 23. In a commentary: what it says there"),
       page: z.string().min(1).max(12).optional().describe("A printed page, such as 112 or xiv"),
       headword: z.string().min(1).max(100).optional().describe("The entry in a dictionary or lexicon, as the book spells it. Hebrew and Greek in their own letters, with or without accents"),
-      section: z.string().min(1).max(150).optional().describe("The heading of a chapter or section, its telling words, or its number, such as Chapter 9. With a heading the book does not have, such as Contents, the answer lists its headings"),
+      section: z.string().min(1).max(150).optional().describe("The heading of a chapter or section, its telling words, or its number, such as Chapter 9. A part of it as Chapter 9 > Conclusions. With a heading the book does not have, such as Contents, the answer lists its headings"),
       result: z.string().min(3).max(40).optional().describe("A result from search_library"),
       whole: z.boolean().optional().describe("With a passage or page: the whole section it is in. With a result: more than the part around the words"),
       footnotes: z.boolean().optional().describe("Include footnotes. Otherwise only their number is given"),
