@@ -117,8 +117,16 @@ function contentsOf(read: HelperReply): { section: string; above: string[] | nul
 /** Something that passes: the owner is in Logos, or on another desktop. */
 const isObstacle = (error: unknown) => error instanceof Stop && ["in_use", "other_desktop", "mac_locked", "owner_input"].includes(error.code);
 
-/** Numbers tell chapters and psalms apart, and are one letter among many. */
-const sameHeading = (a: string, b: string) => likeness(a, b) > 0.6 && (a.match(/\d+/g) ?? []).join() === (b.match(/\d+/g) ?? []).join();
+/** Treat punctuation and an optional printed list number as presentation only. */
+function sameHeading(a: string, b: string): boolean {
+  const normalize = (heading: string) => heading.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
+  const first = normalize(a), second = normalize(b);
+  if (!first || !second) return false;
+  if (first === second) return true;
+  const numbered = /^\d+\.\s+(.+)$/;
+  const left = numbered.exec(a), right = numbered.exec(b);
+  return Boolean(left) !== Boolean(right) && normalize(left?.[1] ?? a) === normalize(right?.[1] ?? b);
+}
 
 const LOCK_WAIT_SECONDS = 10;
 /** How long the owner may be in Logos before a read gives up. */
@@ -234,6 +242,9 @@ export class LibraryReader {
     options.beforeOpen?.();
     if (visited && !goOn()) throw late();
     const text = await this.prepared(() => this.exclusively(() => this.follow(wanted, result, options.scope ? MOST_PAGES : SECTION_PAGES, options.beforeOpen))), at = findSnippet(text.text, result.snippet.text);
+    if (options.scope && !sameHeading(text.section || text.text.split("\n")[0], result.heading)) {
+      throw new Stop("wrong_place", "Logos did not open the verified section of this search result.");
+    }
     if (at === null) throw new Stop("wrong_place", "The words of this search result could not be verified in the opened text. Give the exact page, passage or headword if you know it.");
     return { ...text, context: around(text.text, at, CONTEXT), matched: true };
   }
@@ -261,9 +272,14 @@ export class LibraryReader {
     if (!found.citation.trim()) throw new Stop("no_citation", "Logos did not supply a citation for this text.");
     const [heading] = found.text.split("\n"), shown = String(read.place), location = shownPlace(shown);
     const given = location?.kind !== "headword" || (book.headword && !/^(?:pages?|vol(?:ume)?\.?|p\.)\s/i.test(shown)) ? location : null;
-    // At the heading of a chapter, Logos still names what is before it. The list names the place of the result, but its numbers are only recognised, so they count for nothing else.
-    const at = given && findSnippet(found.text, result.snippet.text) !== null ? result.places.find((place) => comesNext(given, place, found.verses)) ?? null : null, goal = at ?? given;
-    const place = at ? (at.kind === "bible" ? at.reference : at.kind === "page" ? `Page ${at.page}` : at.headword) : shown || (likeness(heading, result.heading) > 0.6 ? heading : "");
+    // At a chapter boundary, the verse's own printed number and text can prove a more precise Bible link than the field.
+    const at = given?.kind === "bible" ? result.places.find((place) => {
+      if (place.kind !== "bible" || !comesNext(given, place, found.verses)) return false;
+      const { chapter, verse = 1 } = parseShown(place.reference);
+      return found.verses.some((line) => line.chapter === chapter && line.verse <= verse && verse <= (line.to ?? line.verse) && findSnippet(line.text, result.snippet.text) !== null);
+    }) : undefined;
+    const goal = at ?? given;
+    const place = at?.kind === "bible" ? at.reference : shown || (likeness(heading, result.heading) > 0.6 ? heading : "");
     return { kind: "source_text", resourceId: opened[0], title: book.title, place, wider: false, ...contentsOf(read), from: 0, stopsAt: null, ...found, identifiedBy, pages: { read: (read.sheets as Sheet[]).length, total: Number(read.pages) }, link: goal ? bookLink(opened[0], goal) : `logosres:${encodeURIComponent(opened[0])}`, linkOpens: goal ? "place" : "book", tidied: tidied && value.tidied };
   }
 

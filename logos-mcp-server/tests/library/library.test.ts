@@ -26,7 +26,7 @@ const book = (id: string, title: string, abbreviation: string, type: string, ope
 const BOOKS = [
   book("ONE", "First Test Version", "FTV", "Bible", "p"),
   book("TWO", "Second Test Bible (2020)", "STB 2020", "Bible", "p"),
-  book("THREE", "The Third Test Version", "", "Bible", "p"),
+  book("THREE", "The Third Test Version", "TTV", "Bible", "p"),
   book("FOUR", "Fourth Test Version", "4TV", "Bible", "p"),
   book("NEWER", "New First Test Version", "", "Bible", "p"),
   book("AUDIO", "First Test Version Audio", "", "Media", "p"),
@@ -103,6 +103,8 @@ describe("the name of a book", () => {
     for (const name of ["The King James", "NASB"]) expect(await failure(() => pickBook(name, shelf))).toMatchObject({ code: "not_certain" });
     const kjv = book("KJV1900", "King James Version", "KJV 1900", "Bible", "p");
     expect(pickBook("KJV", [...shelf, kjv])).toBe(kjv);
+    const initialsOnly = [book("SIMPLIFIED", "English Simplified Version", "", "Bible", "p"), book("VICTORY", "Kings, Judges and Victory", "", "Book", "")];
+    for (const name of ["ESV", "KJV"]) expect(await failure(() => pickBook(name, initialsOnly))).toMatchObject({ code: "not_certain" });
   });
   it("lets the assistant choose between books with one name", async () => {
     expect(await failure(() => pickBook("NIV", [...BOOKS, book("SHORT", "Letters", "NIVAC 1 Jn", "Commentary", "p")]))).toMatchObject({ code: "not_owned", choices: [] });
@@ -238,6 +240,31 @@ describe("parts of a chapter", () => {
 });
 
 describe("one request at a time", () => {
+  it("releases the slots of cancelled followers while the shared read is still active", async () => {
+    let finish!: () => void;
+    const hold = new Promise<void>((resolve) => { finish = resolve; });
+    const mine = library({ read: async (_id, place) => {
+      if (place.kind === "bible") calls.push(place.reference);
+      await hold;
+      throw new Stop("wrong_place", "Fixture stopped.");
+    } });
+    const read = (passage: string, signal?: AbortSignal) =>
+      failure(() => mine.serve(() => mine.read({ resource: "FTV", passage }), signal));
+    const first = read("John 1");
+    try {
+      await vi.waitFor(() => expect(calls).toEqual(["John 1"]));
+      const controllers = Array.from({ length: 3 }, () => new AbortController());
+      const followers = controllers.map(({ signal }) => read("John 1", signal));
+      for (const controller of controllers) controller.abort();
+      expect((await Promise.all(followers)).map(({ code }) => code)).toEqual(Array(3).fill("cancelled"));
+      const next = read("John 2");
+      finish();
+      expect((await next).code).toBe("wrong_place");
+    } finally {
+      finish();
+      await first;
+    }
+  });
   const served = (mine: Library, passage: string, signal?: AbortSignal) => mine.serve(() => mine.read({ resource: "FTV", passage }), signal);
   it("starts nothing for a request that came too long ago, and keeps what was read for the next", async () => {
     const mine = library(), { reader } = (mine as unknown as { deps: LibraryDeps }).deps, own = reader.read;
@@ -716,6 +743,9 @@ describe("what the second review found", () => {
     expect(await failure(() => library().read({ resource: "olives", section: `Chapter 9 > ${appendix}` }))).toMatchObject({ code: "no_section" });
     list = { total: 1, results: [result(1, "PLAIN", appendix.replace(" I:", " II:"))] };
     expect(await failure(() => library().read({ resource: "olives", section: appendix }))).toMatchObject({ code: "wrong_place" });
+    list = { total: 1, results: [result(1, "PLAIN", "Case for mercy")] };
+    texts.result = { section: "Case against mercy for sinners" };
+    expect(await failure(() => library().read({ resource: "olives", section: "Case for mercy" }))).toMatchObject({ code: "wrong_place" });
     headings = [{ title: "Chapter 5: Romans 9–11", level: 0 }];
     list = { total: 1, results: [result(1, "PLAIN", "Chapter 5: Romans 9–11")] };
     expect(await failure(() => library().read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({ code: "no_section" });

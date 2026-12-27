@@ -75,6 +75,11 @@ struct Part {
 }
 
 func plain(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }) }
+func searchIdentity(_ text: String) -> String {
+  text.precomposedStringWithCanonicalMapping
+    .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+}
 
 switch command {
 // macOS needs half a minute for the first recognition by a new program. It is better spent before anything is open.
@@ -98,10 +103,10 @@ case "results", "choose":
   guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
   let query = value("query")
   guard !plain(query).isEmpty else { fail("a search needs a word") }
-  // The panel is the one with this query in its field. Logos leaves out quotation marks that make no difference. Its results are the text below that field.
+  // Verify the exact query semantics before treating a panel's rows as its results.
   guard let (field, list, scope) = wait(8, { () -> (CGRect, CGRect, [String])? in
     let all = parts(mainWindow())
-    let fields = all.filter { role($0) == "AXTextField" && plain(string($0, "AXValue")) == plain(query) }.map(frame)
+    let fields = all.filter { role($0) == "AXTextField" && searchIdentity(string($0, "AXValue")) == searchIdentity(query) }.map(frame)
     guard fields.count == 1 else { return nil }
     let field = fields[0]
     guard let list = all.filter({ role($0) == "AXTextArea" }).map(frame).first(where: { $0.minX <= field.minX && $0.maxX >= field.maxX && $0.minY >= field.maxY - 1 && $0.minY < field.maxY + 40 && $0.height > 150 }) else { return nil }

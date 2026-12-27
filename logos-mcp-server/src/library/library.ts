@@ -88,7 +88,6 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
     (book) => book.resourceId.toLowerCase() === name.trim().toLowerCase(),
     (book) => (book.abbreviation !== "" && solid(book.abbreviation) === short) || plain(book.title) === wanted,
     (book) => book.type === "Bible" && plain(book.title).replace(/^the /, "") === BIBLE_ALIASES[short],
-    (book) => !book.abbreviation && !missingEdition(book) && words.length === 1 && short.length > 2 && initials(book.title) === short,
     ...(abbreviated ? [] : [
       (book: FoundBook) => main(book.title) === wanted.replace(/^the /, "") && !missingEdition(book),
       // “The King James” is the King James Version, and not the New King James Version.
@@ -521,10 +520,12 @@ export class Library {
     const text = await this.readResult(`${id}-${result.rank}`, true);
     const opened = text.section || text.text.split("\n")[0];
     const numbered = /^(?:(?:chapter|part) )?\d+$/.test(inFigures(heading));
-    const matchesAsked = sameSectionHeading(opened, heading) || headingsLike(heading, [{ title: opened, level: 0 }]).length > 0;
+    const matchesAsked = sameSectionHeading(opened, heading);
+    const matchesResult = sameSectionHeading(opened, result.heading) &&
+      ` ${inFigures(result.heading)} `.includes(` ${inFigures(heading)} `);
     const matchesCatalog = Boolean(resolvedHeading && (sameSectionHeading(opened, resolvedHeading) ||
       (sameSectionHeading(opened, searchedFor(list)) && sameSectionHeading(opened, result.heading) && resolvedHeading.split(": ").some((part) => sameSectionHeading(opened, part)))));
-    const verifiedHeading = matchesAsked || matchesCatalog;
+    const verifiedHeading = matchesAsked || matchesResult || matchesCatalog;
     if ((numbered && ![opened, ...(text.above ?? [])].some((title) => isAbove(heading, title))) || !verifiedHeading) {
       throw new Stop("wrong_place", `Logos did not open the verified heading for “${heading}”. Give the exact heading or page.`);
     }
@@ -629,7 +630,11 @@ export class Library {
 
   /** What another request started can end with that request. This one then starts it for itself. */
   private shared<T>(kept: Promise<T>, again: () => Promise<T>): Promise<T> {
-    return kept.catch((error) => { if (error instanceof Stop && ["cancelled", "no_time"].includes(error.code) && !this.calls.getStore()?.signal?.aborted && this.hasTime()) return again(); throw error; });
+    const call = this.calls.getStore();
+    return this.waitFor(kept, call).catch((error) => {
+      if (error instanceof Stop && ["cancelled", "no_time"].includes(error.code) && !call?.signal?.aborted && this.hasTime(call)) return again();
+      throw error;
+    });
   }
 
   private hasTime(call = this.calls.getStore()): boolean {
@@ -647,21 +652,22 @@ export class Library {
     if (!this.hasTime(call)) throw new Stop("no_time", "There was no time left for this in one answer. Ask again with the same request: what was read and found so far is kept.");
   }
 
-  private async waitForTurn(before: Promise<unknown>, call?: Call): Promise<void> {
-    if (!call) { await before; return; }
+  private async waitFor<T>(work: Promise<T>, call?: Call): Promise<T> {
+    if (!call) return work;
     this.checkCanOpen(call);
     let timer: ReturnType<typeof setTimeout> | undefined, abort = () => {};
     try {
-      await Promise.race([before, new Promise<never>((_, reject) => {
+      const result = await Promise.race([work, new Promise<never>((_, reject) => {
         abort = () => reject(new Stop("cancelled", "The client no longer waits for this."));
         call.signal?.addEventListener("abort", abort, { once: true });
         timer = setTimeout(() => reject(new Stop("no_time", "The request ran out of time waiting for Logos. Ask again once the current read finishes.")), Math.max(0, call.until - this.deps.now()));
       })]);
+      this.checkCanOpen(call);
+      return result;
     } finally {
       clearTimeout(timer);
       call.signal?.removeEventListener("abort", abort);
     }
-    this.checkCanOpen(call);
   }
 
   /** One after the other, because Logos shows one place at a time. */
@@ -671,7 +677,7 @@ export class Library {
     this.warm();
     const call = this.calls.getStore(), before = this.last;
     const work = (async () => {
-      await this.waitForTurn(before, call);
+      await this.waitFor(before, call);
       this.checkCanOpen(call);
       return start();
     })();

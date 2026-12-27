@@ -131,11 +131,11 @@ describe("the source text at a result", () => {
       const { reader, steps } = fakeLogos({ text: BREAD, place: "Page 12", opened: ["LLS:HAND"], contents: { section, under: ["More bread"] } });
       const [first] = (await reader.search("bread")).results;
       steps.length = 0;
-      return { text: await reader.readResult("bread", first, { scope: "section" }), followed: steps.includes("choose") };
+      return { text: await reader.readResult("bread", first, { scope: "section" }).catch((error) => ({ code: error.code })), followed: steps.includes("choose") };
     };
     const [{ heading }] = (await fakeLogos().reader.search("bread")).results;
     expect(await at(heading)).toMatchObject({ followed: false, text: { section: heading, under: ["More bread"] } });
-    expect(await at("Of something else entirely")).toMatchObject({ followed: true });
+    expect(await at("Of something else entirely")).toMatchObject({ followed: true, text: { code: "wrong_place" } });
   });
 
   it("comes with a link to the place that Logos named, and not to the search", async () => {
@@ -157,10 +157,10 @@ describe("the source text at a result", () => {
     expect(await reader.readResult("bread", result)).toMatchObject({ place: "Ex 33:2", matched: true, verses: [{ chapter: 33, verse: 1, text: "Bread was baked." }, { chapter: 33, verse: 2, text: "Olives were picked." }] });
   });
 
-  it("takes no place from the list that does not follow the one that Logos named", async () => {
+  it("does not promote a page inferred from the search list to an exact citation", async () => {
     const { reader } = fakeLogos({ place: "Page 12", opened: ["LLS:HAND"], text: BREAD }), [first] = (await reader.search("bread")).results;
     // A 3 that was recognised as an 8.
-    for (const [page, place] of [["18", "Page 12"], ["13", "Page 13"]]) expect(await reader.readResult("bread", { ...first, resourceId: null, candidates: ["LLS:HAND"], places: [{ kind: "page", page }] })).toMatchObject({ place, link: `logosres:LLS%3AHAND;ref=page.p_${place.slice(5)}` });
+    for (const page of ["18", "13"]) expect(await reader.readResult("bread", { ...first, resourceId: null, candidates: ["LLS:HAND"], places: [{ kind: "page", page }] })).toMatchObject({ place: "Page 12", link: "logosres:LLS%3AHAND;ref=page.p_12" });
   });
 
   it("follows the result to its own section, and never gives the one before it instead", async () => {
