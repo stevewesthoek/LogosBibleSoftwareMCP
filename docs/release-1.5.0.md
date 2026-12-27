@@ -6,7 +6,7 @@ Use the [Notes guide](notes-guide.md#read-your-books) for tool limits, permissio
 
 The npm archive contains the notes server and the separate study server. The Claude desktop bundle, if built, contains the study server. Use the npm archive for the new Logos Notes library tools. Use Logos automation only within the permission granted by Logos to the account owner.
 
-Search snippets are approximate. Filters apply to the portion of the search results the reader saw. Follow a verified result to quote from the book. Sections may need several calls, and incomplete or uncertain reads are marked. The background tools depend on macOS and Logos UI behavior. If a read is interrupted, close only tabs or Print/Export windows you recognize before retrying.
+Search snippets are approximate. Filters apply to the portion of the search results the reader saw. Follow a verified result to quote from the book. Sections may need several calls, and incomplete or uncertain reads are marked. The background tools depend on macOS and Logos UI behavior. If a read is interrupted, close only tabs or Print/Export windows you recognize before retrying. When a cleanup notice appears, check the window and the previous reading position of any reused tab.
 
 See the [acceptance checklist](acceptance-1.5.0.md) for qualification. The following procedure applies to the Office Mac after installation approval.
 

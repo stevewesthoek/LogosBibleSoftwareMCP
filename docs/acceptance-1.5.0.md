@@ -2,7 +2,7 @@
 
 ## Phase 5 qualification
 
-Candidate `252203aa7e09aed657228c597a83b2339db9d689`. The [qualification receipt](qualification-1.5.0.md) describes the scope and limits of each check. **Pass** records the check described in the row. **Partial** records evidence with a remaining condition. **Pending** records a gate that still needs evidence or authorization.
+Candidate `83c3ac4e844d66db780c858ded812de665972bae`. The [qualification receipt](qualification-1.5.0.md) describes the scope and limits of each check. **Pass** records the check described in the row. **Partial** records evidence with a remaining condition. **Pending** records a gate that still needs evidence or authorization.
 
 | # | Check | Status | Evidence |
 |---|---|---|---|
@@ -11,19 +11,21 @@ Candidate `252203aa7e09aed657228c597a83b2339db9d689`. The [qualification receipt
 | 3 | Find owned resources | Pass | Catalogue fixtures and dual-connector prompts exercised title and type discovery. |
 | 4 | Search and disclose completeness | Pass | Precise search reported scope and partial results. Fixtures check filters, unknown scope and unverified list boundaries. |
 | 5 | Verify Bible translation and edition | Pass | Live evidence includes KJV at Romans 8:28 and refusal of missing NIV. Fixtures cover alternate raw Bible types and wrong-edition candidates. |
-| 6–8 | Commentary, book chapters and dictionary or lexicon | Partial | Exact-candidate identity and refusal fixtures passed. Earlier live evidence is retained below. Phase 5 live chapter and subsection reads refused. |
+| 6, 8 | Commentary and dictionary or lexicon | Pass | Exact-candidate identity and refusal fixtures passed. Phase 4 live acceptance is retained below. |
+| 7 | Book chapter and subsection identity | Pass | Live Chapter 9 and its Conclusions subsection returned cited text from pages 238 and 276 of the same book, with their verified ancestry. |
 | 9 | Research across resources | Partial | Two-connector model selection checked with synthetic data. Earlier live research evidence is retained below. |
 | 10–11 | Citation, place and no silent substitution | Pass | Live evidence includes a cited Bible verse and book search hit. Fixtures check duplicate headings, full ancestry, resource-scoped handles and unsupported link targets. |
-| 12–15 | Pointer, clipboard, app focus, cleanup and locked Mac | Partial | Earlier live telemetry is below. Fixtures cover refusal and cleanup. The owner-assisted native probe recorded lock and unlock. A live read returned a cleanup notice, so unattended cleanup remains open. |
+| 12–14 | Pointer, clipboard and foreground non-interference | Pass | Prior hardware and program input telemetry plus final live foreground, clipboard and Space observations. |
+| 15 | Window cleanup and locked Mac | Partial | Live probes restored tab identities and order, closed Print/Export and preserved window visibility. A reused tab’s previous reading position can remain unverified and is disclosed. The owner can inspect a leftover tab after an interrupted read. The owner-assisted native probe recorded lock and unlock, and fixtures verified request refusal while locked. |
 | 16–17 | ChatGPT Business and Claude | Partial | Local tool inventory and two-connector model selection checked. Installed-candidate client checks follow the approval gate. |
 | 18 | Preserve note approvals and compatibility | Pass | Notes tool definitions unchanged in rehearsal. Fixture note requests still require approval. |
 | 19 | Authentication, privacy and book-text retention | Pass | Loopback authentication and session isolation, explicit book opt-in, shared quota and retention reviewed and tested. Reading history and client conversation retention are documented. |
 | 20 | Queue, deadline, cancellation and performance | Partial | Full regression covers cancellation and no charge for a queued call. Live smoke timing covers individual reads and search. |
-| 21 | Full regression | Pass | TypeScript build and 990 tests across 56 files. |
+| 21 | Full regression | Pass | TypeScript build and 997 tests across 56 files. |
 | 22 | Package integrity, upgrade and rollback | Partial | Verified archives and reproduced 1.4.0 → 1.5.0 → 1.4.0 with unpacked packages in a disposable home. Production launch and client reconnection remain gated. |
 | 23 | Repository documentation | Pass | Notes guide, ChatGPT guide, release procedure, checklist and receipt updated. |
 | 24 | Brain runbook | Pass | Approval and rollback section updated in local Brain working copy. |
-| 25 | Independent review | Partial | Independent review and standard-effort follow-ups are recorded in the receipt. Installation remains on hold. |
+| 25 | Independent review | Pass | Standard-effort GPT-6.2 source review passed the exact candidate. Findings and fixes are in the receipt. |
 | 26 | Release, installation and publication | Pending | Production remains on 1.4.0. Installation requires approval after qualification. |
 
 ## Preserved Phase 4 checklist
