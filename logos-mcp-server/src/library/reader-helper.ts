@@ -1,11 +1,7 @@
 import { READING_CONTROL, WINDOWS } from "../writer/logos-control.js";
 
-/**
- * Reads one place in one book from the preview in Logos's own Print/Export
- * window. Nothing is printed, saved or copied. It never works in the
- * foreground, and it closes what it opened.
- */
-export const READER_SOURCE = String.raw`${READING_CONTROL}${WINDOWS}
+/** What both library helpers do: find the window, its tabs and its Print/Export window, without coming to the front. */
+export const LIBRARY_CONTROL = String.raw`${READING_CONTROL}${WINDOWS}
 // ---- Reading a book ----
 
 /** The buttons that close tabs, from left to right. Logos gives them no name, but their size is their own. */
@@ -162,11 +158,18 @@ func takeKeys() {
   guard wait(2, { hasFocus() ? true : nil }) != nil else { fail("the Logos window does not take keys") }
 }
 func pressed(_ e: AXUIElement) -> Bool { AXUIElementPerformAction(e, kAXPressAction as CFString) == .success }
+`;
 
+/**
+ * Reads one place in one book from the preview in Logos's own Print/Export
+ * window. Nothing is printed, saved or copied. It never works in the
+ * foreground, and it closes what it opened.
+ */
+export const READER_SOURCE = String.raw`${LIBRARY_CONTROL}
 switch command {
 case "open":
   let link = value("link")
-  guard background, link.range(of: "^logosres:[^;]+", options: .regularExpression) != nil, let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link is not one to a book") }
+  guard background, link.range(of: "^(logosres:[^;]+|logos4:Search;kind=Books;q=[^;]+$)", options: .regularExpression) != nil, let url = URL(string: link), let bundle = logos.bundleURL else { fail("the link is not one to a book or a search") }
   requireWindow()
   let main = mainWindow()
   let away = logos.isHidden ? "hidden" : attribute(main, "AXMinimized") as? Bool == true ? "minimized" : ""
@@ -210,11 +213,14 @@ case "read":
   // Logos fills in the place that the link named. The preview shows the section around it, until that place is chosen.
   let whole = value("scope") == "section"
   var place = ""
+  let asked = Date()
   guard let choice = wait(6, { () -> AXUIElement? in
     let all = parts(window)
     guard let field = all.firstIndex(where: { role($0) == "AXTextField" }) else { return nil }
     place = string(all[field], "AXValue")
-    return place.isEmpty ? nil : all[..<field].last { role($0) == "AXRadioButton" }
+    // A book opened from a search result can be at a spot without a name. Its section can be read all the same.
+    if place.isEmpty && !(whole && Date().timeIntervalSince(asked) > 1.5) { return nil }
+    return all[..<field].last { role($0) == "AXRadioButton" }
   }) else { fail("Logos has no text to export for this place") }
   if !whole {
     requireFront()

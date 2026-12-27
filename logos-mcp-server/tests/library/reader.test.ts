@@ -40,6 +40,7 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; newTab: boo
       if (command === "read") return { ...done, place: logos.place, pages: 1, sheets: logos.sheets };
       return done;
     },
+    searcher: async () => ({ outcome: "not_done", detail: "no search here" }),
     watch: () => async () => logos.confirmed,
     library: () => new Map([
       ["LLS:TEST", { title: "The Test Bible (TB)", type: "text.monograph.bible", authors: "" }],

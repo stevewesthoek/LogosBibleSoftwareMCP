@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-26 · **Target version:** 1.5.0 · **Starts from:** `3ed5115` · **Checked with:** Logos 56.0.0.0242, macOS 27.3
 
-**Status:** phases 1 and 2, the background reader and exact texts, are built. No tool uses them
-yet, and nothing is installed or released.
+**Status:** phases 1, 2 and 3 are built: the background reader, exact texts, and search. No tool
+uses them yet, and nothing is installed or released.
 Results are tracked in the [acceptance checklist](../acceptance-1.5.0.md).
 
 ## Goal
@@ -41,7 +41,7 @@ pointer and the clipboard.
 | Dictionary | Headword | 1,291 | 4.5 s | Read, with correct Greek and Hebrew letters |
 | Hebrew lexicon | Hebrew headword | 4,020 | 5.0 s | Read |
 | Older theology in volumes | Nothing | 664 | 4.5 s | Title page only. Opening by volume and page is not tested |
-| Search over all books | Query | - | Not measured | 58 results with heading, snippet, book and page. Seen on a capture, not yet parsed by a program |
+| Search over all books | Query | - | Not measured | 58 results with heading, snippet, book and page. Seen on a capture. Phase 3 reads them |
 
 Only the LEB and the Greek verse were compared with an independent text. The other texts
 were recognised as the right place by Logos's own location field and citation.
@@ -172,7 +172,8 @@ footnotes apart, Logos's citation without its export line, and a list of what is
 | Check | Result |
 |---|---|
 | Bibles that Biblia also has (LEB, KJV, ASV, Darby, YLT, KJV Apocrypha) | 244 of 245 verses equal, letter for letter (29,166 characters). In the other one, Mark 16:8, the LEB prints a heading inside the verse that Biblia leaves out. It is kept |
-| SBL Greek New Testament, John 1:1-18 and Romans 5 | 39 of 39 verses equal to the official public text |
+| SBL Greek New Testament, John 1:1-18 and Romans 5 | 39 of 39 verses equal to the official public text. Phase 3 found that Romans 5:1 still had its own number in the text, and corrected that |
+| Verse numbers of whole sections (added in phase 3) | Phase 2 numbered them from chapter 1, whatever the chapter was. Corrected: in 10 sections from 9 Bibles all numbers count on without a gap, and the 100 verses that Biblia also has are equal, with the same numbers |
 | New King James Version, Romans 5 | 21 of 21 verses equal to a public page. The same text in three reads |
 | Dictionary article in the public domain (Easton, Aaron) | All 945 words equal to a public copy, in the same order |
 | Nothing lost | In all 23 texts from commentaries, books, dictionaries and lexicons, and in 12 from Bibles, every letter of the page is there exactly once. In the other 17 Bible texts only marks of notes, and one heading without text, are left out |
@@ -210,6 +211,51 @@ footnotes apart, Logos's citation without its export line, and a list of what is
 - Commentaries number notes with raised figures. They stay in the text as ¹²³.
 - The library has no Hebrew Bible, so whole pages of Hebrew are not tested.
 - At most 25 printed pages for each read. The answer says how many there are.
+- A section or a page of a Bible can start in the middle of a chapter. Its verses get numbers only when
+  the text itself, or a verse that is known to be in it, leaves no doubt. Otherwise the answer says so.
+
+## Phase 3: search
+
+`search` uses the search of Logos itself, in all downloaded books. `readResult` gives the source text
+at a result. `findBooks` finds owned books in the catalog, and opens nothing.
+
+### Results on 2026-12-27
+
+| Check | Result |
+|---|---|
+| The list of 10 known searches (English, Greek, Hebrew, Dutch, a phrase, NEAR), three to four screens each | 160 results, no line left unread, all screens joined. 156 name one owned book for certain, 4 fit three books that are all called "Romans" |
+| Opening the results on the first screen | **54 of 56 (96%)** give the text that has the words of the result. The other two are infographics, for which Logos has no text to export. They are refused, with the reason |
+| Results further down the list | 6 of 6 on the second to fourth screen |
+| Books with the same title | Logos's history told which "Romans" it was, both times |
+| Interference, 66 searches and reads | Logos never in front (12,496 samples), no pointer event, no clipboard change, the same five tabs before and after |
+| From a minimized Logos | 17 of 17 results at the right text, and minimized again afterwards |
+| Finding books | 6 questions to the catalog together took 32 ms |
+| Time | A search about 5 s. A result with a page or passage 5 s, without one 10 to 17 s |
+
+The match was checked by a program, which compares word pairs of the snippet with the source text.
+
+### How it works
+
+- **The list** has no text for Accessibility. The reader takes a picture of the Logos window, in memory
+  only, and recognises it with Apple Vision on this Mac. This also works behind other windows.
+- **The next screen** comes by a click in the scroll bar, sent to Logos only. Logos ignores the wheel in the background.
+- **The book** is found by comparing the title in the list with the titles in the catalog. If more than one fits, none is chosen.
+- **The place** is a page or a passage in about half of the results. The others, such as dictionary articles, have none
+  in the list. Then the reader does the same search again, checks that the result is still there, clicks it in its own
+  tab, and reads the section that opens. Logos's history says which book it was. Both tabs are closed.
+- **What an answer holds:** `metadata` for a book, `approximate_snippet` for the words in the list, and `source_text`
+  for the text itself, with citation, place and link. Headings in the list are recognised too, and never given as the place.
+
+### Limits
+
+- Logos shows at most the first 100 results of a large search, and then does not say how many there are.
+- Greek and Hebrew in the list come out as wrong letters. The source text is right.
+- Pictures without text, such as infographics, can be found but not read.
+- A search panel set to "Smart" can show text made by AI. The reader refuses it, and asks for "Precise".
+  This is tested with a made-up answer only, because the owner's setting was not changed.
+- The first search after an installation or an update takes about half a minute longer: macOS prepares its recognition.
+- Searches and reads appear in Logos's history.
+- A locked Mac is not tested. It needs the owner to unlock it again.
 
 ## Architecture
 
