@@ -86,13 +86,17 @@ export function stopsEarly(shown: string, wanted: BookPlace): number | null {
   }
 }
 
-/** Whether a place comes directly after another. At the heading of a chapter, Logos still names the verse or page before it. */
-export function comesNext(shown: BookPlace, next: BookPlace): boolean {
+/**
+ * Whether a place comes directly after another. At the heading of a chapter, Logos still names the verse or page before it.
+ * @param verses - The verses that the text itself numbers. They prove a later verse of that next chapter.
+ */
+export function comesNext(shown: BookPlace, next: BookPlace, verses: { chapter: number; verse: number; to?: number }[] = []): boolean {
   if (shown.kind === "page" && next.kind === "page") return Number(next.page) === Number(shown.page) + 1;
   if (shown.kind !== "bible" || next.kind !== "bible") return false;
   try {
     const a = parseShown(shown.reference), b = parseShown(next.reference), chapter = a.endChapter ?? a.chapter, end = a.endVerse ?? a.verse;
-    return a.book === b.book && end !== undefined && (b.chapter === chapter ? b.verse === end + 1 : b.chapter === chapter + 1 && (b.verse ?? 1) === 1 && end >= (lastVerse(a.book, chapter) ?? 0));
+    const first = b.verse ?? 1, starts = first === 1 || verses.some((v) => v.chapter === b.chapter && v.verse <= first && first <= (v.to ?? v.verse));
+    return a.book === b.book && end !== undefined && (b.chapter === chapter ? b.verse === end + 1 : b.chapter === chapter + 1 && starts && end >= (lastVerse(a.book, chapter) ?? 0));
   } catch {
     return false;
   }

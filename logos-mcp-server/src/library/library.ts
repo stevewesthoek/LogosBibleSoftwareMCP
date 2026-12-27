@@ -63,7 +63,7 @@ const solid = (text: string) => plain(text).replace(/ /g, "");
 const card = ({ title, authors, abbreviation, resourceId }: FoundBook) => ({ title, ...(abbreviation ? { abbreviation } : {}), ...(authors ? { authors } : {}), id: resourceId });
 
 /** Words that make a title another book than the one without them. */
-const OTHER_BOOK = new Set(["new", "revised", "updated", "study", "notes", "application", "commentary", "interlinear", "reverse", "abridged", "concise", "compact", "expanded", "supplement", "companion", "workbook", "audio", "apocrypha", "apparatus", "apparatuses"]);
+const OTHER_BOOK = new Set(["new", "revised", "updated", "study", "notes", "application", "interlinear", "reverse", "abridged", "concise", "compact", "expanded", "supplement", "companion", "workbook", "audio", "apocrypha", "apparatus", "apparatuses"]);
 
 /**
  * The one book that a name means. An abbreviation has to be that of the book, so
@@ -87,8 +87,10 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
       (book: FoundBook) => main(book.title).replace(/ (?:version|bible|translation)$/, "") === wanted.replace(/^the /, ""),
       // Leaving words out is fine, but not those that make it another book, and nothing of the name of a translation.
       (book: FoundBook) => {
-        const own = all(book), extra = plain(book.title).split(" ").filter((word) => !words.includes(word));
-        return words.every((word) => own.includes(word)) && !extra.some((word) => OTHER_BOOK.has(word)) && !(/^(?:version|bible|translation|testament)$/.test(words[words.length - 1]) && extra.some((word) => !["the", "holy", "a", "of"].includes(word) && !/\d/.test(word)));
+        const own = all(book), title = plain(book.title).split(" "), extra = plain(book.title).replace(/\bnew testament\b/g, "").split(" ").filter((word) => !words.includes(word));
+        // With its author named, it is not taken for another one.
+        const byAuthor = plain(book.authors).split(" ").some((word) => word.length > 2 && words.includes(word) && !title.includes(word));
+        return words.every((word) => own.includes(word)) && (byAuthor || !extra.some((word) => OTHER_BOOK.has(word))) && !(/^(?:version|bible|translation|testament)$/.test(words[words.length - 1]) && extra.some((word) => !["the", "holy", "a", "of"].includes(word) && !/\d/.test(word)));
       },
     ]),
   ];
@@ -97,7 +99,7 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
     if (found.length === 1) return found[0];
     if (found.length) throw new Unclear("several_books", `${found.length} books in the library fit “${name}”. Ask for one of them by its id${found.length > CHOICES ? ", or name it more exactly" : ""}.`, found.slice(0, CHOICES).map(card));
   }
-  const near = books.map((book) => ({ book, score: abbreviated ? Number(plain(book.abbreviation).split(" ").includes(short) || initials(book.title.replace(/[()]/g, "")).startsWith(short)) : words.filter((word) => word.length > 3 && all(book).includes(word)).length }));
+  const near = books.map((book) => ({ book, score: abbreviated ? Number(plain(`${book.abbreviation} ${book.title}`).split(" ").includes(short) || initials(book.title.replace(/[()]/g, "")).startsWith(short)) : words.filter((word) => word.length > 3 && all(book).includes(word)).length }));
   const close = near.filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).slice(0, 5).map(({ book }) => card(book));
   throw new Unclear(close.length ? "not_certain" : "not_owned", `No book in the library is certainly “${name}”. ${close.length ? "Nothing was read in its place. The closest ones are in choices: ask for one by its id only if it is the one that is meant, and otherwise say that this book was not found." : "Use find_resources to see what there is."}`, close);
 }
@@ -358,7 +360,7 @@ export class Library {
   private missing(text: ReadText): object {
     return {
       ...(text.pages.read < text.pages.total ? { unread: `Only the first ${text.pages.read} of ${text.pages.total} printed pages of this place were read. Ask for a later page or passage to go on.` } : {}),
-      ...(text.stopsAt ? { stopsAt: `Logos gave this chapter only up to verse ${text.stopsAt}, and in most Bibles it goes on. Ask for the verses after it.` } : {}),
+      ...(text.stopsAt ? { stopsAt: `Logos gave this chapter only up to verse ${text.stopsAt}, and in most Bibles it goes on. Ask for the verses after it, if this one has them.` } : {}),
       ...this.below(text),
     };
   }

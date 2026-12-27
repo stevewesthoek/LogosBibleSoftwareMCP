@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { existsSync, mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -24,8 +24,8 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-reader-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A Logos that answers like the helper, and remembers what it was asked. */
-function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Sheet[]; contents: object; newTab: boolean; confirmed: boolean; away: string; answers: Record<string, HelperReply[]> }> = {}) {
-  const logos = { place: "Romans 8:28", sheets: [PAGE], newTab: true, confirmed: true, away: "", answers: {} as Record<string, HelperReply[]>, ...change };
+function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Sheet[]; contents: object; newTab: boolean; confirmed: boolean | "there"; away: string; late: boolean; answers: Record<string, HelperReply[]> }> = {}) {
+  const logos = { place: "Romans 8:28", sheets: [PAGE], newTab: true, confirmed: true, away: "", late: false, answers: {} as Record<string, HelperReply[]>, ...change };
   const steps: string[] = [], reads: object[] = [];
   let clock = 0;
   const deps: ReaderDeps = {
@@ -41,7 +41,7 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Shee
       return done;
     },
     searcher: async () => ({ outcome: "not_done", detail: "no search here" }),
-    watch: () => async () => logos.confirmed,
+    watch: () => async (later) => (later && logos.late) || logos.confirmed,
     library: () => new Map([
       ["LLS:TEST", { title: "The Test Bible (TB)", type: "text.monograph.bible", authors: "" }],
       ["LLS:TEST2", { title: "The Second Test Bible", type: "text.monograph.bible", authors: "" }],
@@ -134,7 +134,7 @@ describe("reading a book", () => {
     const text = await reader.read("LLS:DICT", PASSAGE);
     expect(text).toMatchObject({ place: "Romans 8:26–30", wider: true, section: "8:18–30 Hope", under: [] });
     expect(text.text.slice(text.from)).toMatch(/^On these verses together\s+And at last/);
-    expect(reads).toEqual([{ scope: "place", contents: undefined }, { scope: "section", contents: "yes" }]);
+    expect(reads).toEqual([{ scope: "place", contents: "yes" }, { scope: "section", contents: "yes" }]);
     expect(await fakeLogos({ sheets: [other] }).reader.read("LLS:DICT", PASSAGE)).toMatchObject({ place: "Romans 8:28", wider: false });
     // A Bible has every verse by itself.
     for (const [id, place] of [["LLS:TEST", "Romans 8:26–30"], ["LLS:DICT", "Romans 8:15"]]) expect(await code(() => fakeLogos({ place, sheets: [id === "LLS:TEST" ? PAGE : other] }).reader.read(id, PASSAGE))).toBe("wrong_place");
@@ -147,12 +147,12 @@ describe("reading a book", () => {
     expect(await read({})).toMatchObject({ section: "", under: null });
   });
   it("gives the headings of a book only when it is certainly this book", async () => {
-    const headings = { outcome: "done", detail: "", headings: [{ title: "\u200eOf anchors", level: 0 }, { title: " ", level: 1 }] };
+    const headings = { outcome: "done", detail: "", complete: true, headings: [{ title: "\u200eOf anchors", level: 0 }, { title: " ", level: 1 }] };
     const known = fakeLogos({ answers: { headings: [{ ...headings }] } });
-    expect(await known.reader.headings("LLS:TEST")).toEqual([{ title: "Of anchors", level: 0 }]);
+    expect(await known.reader.headings("LLS:TEST")).toEqual({ list: [{ title: "Of anchors", level: 0 }], complete: true });
     expect(known.steps).not.toContain("read");
     // A book that was already open is not new in the history. Then the citation has to name it.
-    expect(await fakeLogos({ confirmed: false, answers: { headings: [{ ...headings }] } }).reader.headings("LLS:TEST")).toHaveLength(1);
+    expect(await fakeLogos({ confirmed: false, answers: { headings: [{ ...headings }] } }).reader.headings("LLS:TEST")).toMatchObject({ list: [{}] });
     const other = fakeLogos({ confirmed: false, answers: { headings: [{ ...headings }] } });
     expect(await code(() => other.reader.headings("LLS:TEST2"))).toBe("wrong_book");
     expect(other.steps).not.toContain("headings");
@@ -162,10 +162,16 @@ describe("reading a book", () => {
     await reader.read("LLS:TEST", PASSAGE);
     expect(steps).toEqual(["open", "tab", "read", "tab", "back", `close ${TABS}`]);
   });
-  it("does not go back in a tab that did not move", async () => {
-    const { reader, steps } = fakeLogos({ newTab: false, confirmed: false });
-    await reader.read("LLS:TEST", PASSAGE);
-    expect(steps).toEqual(["open", "tab", "read", `close ${TABS}`]);
+  it("does not go back in a tab that did not move, and says so when that is not certain", async () => {
+    const there = fakeLogos({ newTab: false, confirmed: "there" });
+    expect((await there.reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
+    const unknown = fakeLogos({ newTab: false, confirmed: false });
+    expect((await unknown.reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    for (const { steps } of [there, unknown]) expect(steps).toEqual(["open", "tab", "read", "tab", `close ${TABS}`]);
+    // Logos can write its history later than the reader first looked.
+    const late = fakeLogos({ newTab: false, confirmed: false, late: true });
+    expect((await late.reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
+    expect(late.steps).toEqual(["open", "tab", "read", "tab", "back", `close ${TABS}`]);
   });
   it.each([
     ["another place", { place: "Romans 8:1" }, "wrong_place"],
@@ -204,6 +210,68 @@ describe("reading a book", () => {
   });
 });
 
+describe("books with the same title", () => {
+  const verse = (citation: string) => [sheet([[["On these words", 12]]], citation)], library = () => new Map([
+    ["LLS:HALL", { title: "Romans", type: "text.monograph.commentary", authors: "Hall, H." }], ["LLS:REED", { title: "Romans", type: "text.monograph.commentary", authors: "Reed, R." }], ["LLS:NEW", { title: "Romans (Revised)", type: "text.monograph.commentary", authors: "Hall, H." }],
+  ]);
+  const read = (id: string, citation: string, confirmed: boolean) => { const logos = fakeLogos({ sheets: verse(citation), confirmed }); (logos.reader as unknown as { deps: ReaderDeps }).deps.library = library; return logos.reader.read(id, PASSAGE).then(({ identifiedBy }) => identifiedBy, (error: { code?: string }) => error.code); };
+  it("are told apart by their author or edition", async () => {
+    expect(await read("LLS:REED", "Reed, R. (1990). Romans. Press.", false)).toBe("citation");
+    // The history says that the right one opened too, but this text is from the other.
+    expect(await read("LLS:HALL", "Reed, R. (1990). Romans. Press.", true)).toBe("wrong_book");
+    expect(await read("LLS:HALL", "Hall, H. (2019). Romans (Revised). Press.", true)).toBe("wrong_book");
+    expect(await read("LLS:NEW", "Hall, H. (2019). Romans (Revised). Press.", false)).toBe("citation");
+  });
+  it("need the history of Logos when the citation does not say which it is", async () => {
+    expect(await read("LLS:REED", "Romans. (1990). Press.", true)).toBe("history");
+    expect(await read("LLS:REED", "Romans. (1990). Press.", false)).toBe("wrong_book");
+  });
+});
+
+describe("a chapter", () => {
+  const chapter = (last: number) => [sheet(Array.from({ length: last }, (_, i) => [[`${i + 1} `, 9], [`Words of verse ${i + 1}.`, 12]] as [string, number][]), CITATION)];
+  it("is not passed off as whole when Logos stops early", async () => {
+    const read = (place: string, last: number, reference = "Romans 8") => fakeLogos({ place, sheets: chapter(last) }).reader.read("LLS:TEST", { kind: "bible", reference });
+    expect(await read("Romans 8:1–11", 11)).toMatchObject({ stopsAt: 11 });
+    expect(await read("Romans 8", 39)).toMatchObject({ stopsAt: null });
+    // Also when it is one verse, although some editions count one less.
+    expect(await read("Romans 8:1–38", 38)).toMatchObject({ stopsAt: 38 });
+    expect(await read("Romans 8:1–11", 11, "Romans 8:1–11")).toMatchObject({ stopsAt: null });
+  });
+  it("keeps verses that are printed together, and says which one has no number", async () => {
+    const joined = [sheet([[["1 ", 9], ["One.", 12]], [["2–3 ", 9], ["Two and three.", 12]], [["4 ", 9], ["Four.", 12]]], CITATION)];
+    expect(await fakeLogos({ place: "Romans 8:1–4", sheets: joined }).reader.read("LLS:TEST", { kind: "bible", reference: "Romans 8:1–4" })).toMatchObject({ verses: [{ verse: 1 }, { verse: 2, to: 3 }, { verse: 4 }], uncertain: [] });
+    const missing = [sheet([[["1 ", 9], ["One.", 12]], [["3 ", 9], ["Three.", 12]]], CITATION)];
+    expect(await fakeLogos({ place: "Romans 8:1–3", sheets: missing }).reader.read("LLS:TEST", { kind: "bible", reference: "Romans 8:1–3" })).toMatchObject({ uncertain: [expect.stringContaining("before 8:3")] });
+  });
+});
+
+describe("a reader that was ended halfway", () => {
+  it("leaves where its tab is, and not which book, for the next to close", async () => {
+    const first = fakeLogos({ answers: { close: Array(9).fill({ outcome: "not_done", detail: "the program was ended" }) } }), file = join(dir, "library-tab.json");
+    await first.reader.read("LLS:TEST", PASSAGE);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([{ tabs: TABS, mine: MINE, away: "", at: expect.any(Number) }]);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const next = fakeLogos();
+    expect(await next.reader.tidy()).toBe(true);
+    expect(next.steps).toEqual([LATE]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([]);
+    expect(await next.reader.tidy()).toBe(true);
+    expect(next.steps).toHaveLength(1);
+  });
+  it("does not close what is by now more likely a tab of the owner's", async () => {
+    writeFileSync(join(dir, "library-tab.json"), JSON.stringify([{ tabs: TABS, mine: MINE, away: "", at: -700_000 }]));
+    const { reader, steps } = fakeLogos();
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    expect(steps[0]).toBe("open");
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
+  });
+  it("is not stopped by a damaged file", async () => {
+    writeFileSync(join(dir, "library-tab.json"), "{");
+    expect((await fakeLogos().reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
+  });
+});
+
 describe("the owner comes first", () => {
   it("waits until the owner leaves Logos", async () => {
     const { reader, steps } = fakeLogos({ answers: { open: [IN_USE, IN_USE] } });
@@ -226,8 +294,9 @@ describe("the owner comes first", () => {
     expect(steps).toEqual(["open", "tab", "read", ...closing]);
   });
   it("closes its tab before the next read when they stay long", async () => {
-    const { reader, steps } = fakeLogos({ answers: { read: [IN_USE], close: Array(21).fill(IN_USE) } });
+    const answers: Record<string, HelperReply[]> = { read: [IN_USE], close: Array(100).fill(IN_USE) }, { reader, steps } = fakeLogos({ answers });
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe("in_use");
+    delete answers.close;
     steps.length = 0;
     expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(true);
     expect(steps).toEqual([LATE, "open", "tab", "read", `close ${TABS}`]);

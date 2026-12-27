@@ -13,7 +13,7 @@ import { bookLink, citesBook, comesNext, coversPlace, isPlace, mayBeBook, parseS
 import { READER_SOURCE } from "./reader-helper.js";
 import { around, findSnippet, likeness, parseResults, type ResultList, type SearchResult, type SeenLine } from "./results.js";
 import { SEARCH_SOURCE } from "./search-helper.js";
-import { assemble, type PageText, type Sheet } from "./text.js";
+import { assemble, gaps, type PageText, type Sheet } from "./text.js";
 
 export type HelperReply = { outcome: string; detail: string } & Record<string, unknown>;
 export type Helper = (command: string, request?: Record<string, string>) => Promise<HelperReply>;
@@ -240,7 +240,7 @@ export class LibraryReader {
     if (!identifiedBy) throw new Stop("wrong_book", `The text that Logos showed is not certainly from “${book.title}”.`);
     const [heading] = found.text.split("\n"), shown = String(read.place), given = shownPlace(shown);
     // At the heading of a chapter, Logos still names what is before it. The list names the place of the result, but its numbers are only recognised, so they count for nothing else.
-    const at = given && findSnippet(found.text, result.snippet.text) !== null ? result.places.find((place) => comesNext(given, place)) ?? null : null, goal = at ?? given;
+    const at = given && findSnippet(found.text, result.snippet.text) !== null ? result.places.find((place) => comesNext(given, place, found.verses)) ?? null : null, goal = at ?? given;
     const place = at ? (at.kind === "bible" ? at.reference : at.kind === "page" ? `Page ${at.page}` : at.headword) : shown || (likeness(heading, result.heading) > 0.6 ? heading : "");
     return { kind: "source_text", resourceId: opened[0], title: book.title, place, wider: false, ...contentsOf(read), from: 0, stopsAt: null, ...found, citation: found.citation || book.title, identifiedBy, pages: { read: (read.sheets as Sheet[]).length, total: Number(read.pages) }, link: goal ? bookLink(opened[0], goal) : `logosres:${encodeURIComponent(opened[0])}`, linkOpens: goal ? "place" : "book", tidied: tidied && value.tidied };
   }
@@ -302,13 +302,14 @@ export class LibraryReader {
         // A new tab while the owner is there may be theirs, unless the history says that the book opened.
         if (left.moved || !tab.ownerThere) left.mine = String(tab.mine);
         // On disk, so that it is also closed when this program is ended before it can do so.
-        if (left.mine) this.remember([{ tabs: left.tabs, mine: left.mine, away: left.away, at: this.deps.now() }]);
+        // A book from the search has a second tab, which has to close before the first.
+        if (left.mine) this.remember([{ tabs: left.tabs, mine: left.mine, away: left.away, at: this.deps.now() }, ...this.remembered()]);
         return await work(left, opened);
       } catch (error) {
         interrupted = isObstacle(error);
         throw error;
       } finally {
-        tidied = interrupted ? await this.leave(left) : await this.putBack(left);
+        tidied = interrupted ? await this.leave() : await this.putBack(left);
       }
     })();
     return { value, tidied };
@@ -340,7 +341,9 @@ export class LibraryReader {
 
   private assembled(read: HelperReply, options: Parameters<typeof assemble>[1]): PageText {
     try {
-      return assemble(read.sheets as Sheet[], options);
+      const found = assemble(read.sheets as Sheet[], options);
+      found.uncertain.push(...gaps(found.verses));
+      return found;
     } catch (error) {
       throw new Stop("not_read", `The book could not be read: ${(error as Error).message}.`);
     }
@@ -373,7 +376,7 @@ export class LibraryReader {
       },
       async () => {
         await this.step("close", { tabs: left.tabs, away: left.away });
-        this.remember([]);
+        if (left.mine) this.remember(this.remembered().filter(({ tabs, mine }) => tabs !== left.tabs || mine !== left.mine));
       },
     ]) {
       try {
@@ -381,22 +384,23 @@ export class LibraryReader {
       } catch (error) {
         complete = false;
         if (!isObstacle(error)) continue;
-        return this.leave(left);
+        return this.leave();
       }
     }
     return complete;
   }
 
-  /** The owner may have changed anything now, so from here on only the reader's own tab is closed. */
-  private async leave(left: { tabs: string; mine: string }): Promise<false> {
-    if (left.mine) this.remember([{ tabs: left.tabs, mine: left.mine, away: "", at: this.deps.now() }]);
+  /** The owner may have changed anything now, so from here on only the reader's own tabs are closed. */
+  private async leave(): Promise<false> {
+    const open = this.remembered();
+    if (open.length) this.remember(open.map((tab) => ({ ...tab, away: "" })));
     await this.patiently(() => this.closeLeftover()).catch(() => {});
     return false;
   }
 
   /** Closes what a reader that was ended halfway has left open. */
   tidy(): Promise<boolean> {
-    return this.exclusively(() => this.closeLeftover(true), 60);
+    return this.exclusively(() => this.patiently(() => this.closeLeftover(true)), 60);
   }
 
   /** @returns Whether Logos is without a tab of a reader's. Only the holder of the lock has one open, so any other is left over. */
@@ -408,13 +412,13 @@ export class LibraryReader {
       try {
         if (this.deps.now() - at < TAB_KNOWN_MS) await this.step("close", { tabs, mine, away: soon ? away : "" });
         else complete = false;
+        this.remember(this.remembered().slice(1));
       } catch (error) {
         if (isObstacle(error)) throw error;
         // Tried again until it is too long ago.
         return false;
       }
     }
-    this.remember([]);
     return complete;
   }
 
@@ -482,16 +486,13 @@ function plainQuery(query: string): string {
  *
  * @throws Stop when the text does not begin and end at the verses that were asked for.
  */
-function checkVerses(found: PageText, range: ParsedReference, cut: boolean): void {
-  const { verses } = found, first = verses[0], last = verses[verses.length - 1];
+function checkVerses({ verses }: PageText, range: ParsedReference, cut: boolean): void {
+  const first = verses[0], last = verses[verses.length - 1];
   if (!first) return;
-  const ends = range.endVerse ?? range.verse;
-  if (first.chapter !== range.chapter || first.verse !== (range.verse ?? 1) || (!cut && ends !== undefined && (last.chapter !== (range.endChapter ?? range.chapter) || last.verse !== ends))) {
-    throw new Stop("wrong_text", `The text has the verses ${first.chapter}:${first.verse} to ${last.chapter}:${last.verse}, which are not the ones that were asked for.`);
+  const wanted = range.verse ?? 1, ends = range.endVerse ?? range.verse, holds = (v: typeof first, verse: number) => v.verse <= verse && verse <= (v.to ?? v.verse);
+  if (first.chapter !== range.chapter || !holds(first, wanted) || (!cut && ends !== undefined && (last.chapter !== (range.endChapter ?? range.chapter) || !holds(last, ends)))) {
+    throw new Stop("wrong_text", `The text has the verses ${first.chapter}:${first.verse} to ${last.chapter}:${last.to ?? last.verse}, which are not the ones that were asked for.`);
   }
-  verses.forEach((v, i) => {
-    if (i && v.chapter === verses[i - 1].chapter && v.verse !== verses[i - 1].verse + 1) found.uncertain.push(`This book gives no number to the verse before ${v.chapter}:${v.verse}.`);
-  });
 }
 
 const STEP_TIMEOUT_MS = 60_000;

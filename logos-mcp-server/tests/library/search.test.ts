@@ -152,6 +152,20 @@ describe("the source text at a result", () => {
     expect(await reader.readResult("bread", result)).toMatchObject({ place: "Ex 33:2", matched: true, verses: [{ chapter: 33, verse: 1, text: "Bread was baked." }, { chapter: 33, verse: 2, text: "Olives were picked." }] });
   });
 
+  it("takes no place from the list that does not follow the one that Logos named", async () => {
+    const { reader } = fakeLogos({ place: "Page 12", opened: ["LLS:HAND"], text: BREAD }), [first] = (await reader.search("bread")).results;
+    // A 3 that was recognised as an 8.
+    for (const [page, place] of [["18", "Page 12"], ["13", "Page 13"]]) expect(await reader.readResult("bread", { ...first, resourceId: null, candidates: ["LLS:HAND"], places: [{ kind: "page", page }] })).toMatchObject({ place, link: `logosres:LLS%3AHAND;ref=page.p_${place.slice(5)}` });
+  });
+
+  it("follows the result to its own section, and never gives the one before it instead", async () => {
+    const { reader } = fakeLogos({ text: BREAD, place: "Page 12", opened: ["LLS:HAND"], contents: { section: "Chapter 8", under: [] } }), [first] = (await reader.search("bread")).results;
+    let texts = 0;
+    const { deps } = reader as unknown as { deps: ReaderDeps }, own = deps.helper;
+    deps.helper = async (command, request) => { const answer = await own(command, request); return command === "read" && ++texts > 1 ? { ...answer, section: "Chapter 9" } : answer; };
+    expect(await reader.readResult("bread", { ...first, heading: "Chapter 9" }, { scope: "section" })).toMatchObject({ section: "Chapter 9" });
+  });
+
   it("tells books with the same title apart by what Logos opened, or refuses", async () => {
     const text = page("And nobody knew the old song.", "Letters. (2020). Press.");
     for (const [opened, outcome] of [[["LLS:TWO"], "LLS:TWO"], [[], "wrong_book"], [["LLS:ONE", "LLS:TWO"], "wrong_book"]] as const) {
