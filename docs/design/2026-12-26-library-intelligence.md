@@ -375,7 +375,7 @@ Every answer says what kind of text it holds: `source_text`, `approximate_snippe
 - **Notes** keep their approval window. Findings go in through `create_bible_study`.
 
 Search needs one new macOS permission, Screen Recording for `Logos Notes.app`. Without it,
-everything except `search_library` works.
+catalogue lookup, passage, page and headword reads work. Search and lookup by heading require this permission.
 
 ## Plan
 

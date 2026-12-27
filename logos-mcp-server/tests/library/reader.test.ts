@@ -224,6 +224,7 @@ describe("reading a book", () => {
 describe("books with the same title", () => {
   const verse = (citation: string) => [sheet([[["On these words", 12]]], citation)], library = () => new Map([
     ["LLS:HALL", { title: "Romans", type: "text.monograph.commentary", authors: "Hall, H." }], ["LLS:REED", { title: "Romans", type: "text.monograph.commentary", authors: "Reed, R." }], ["LLS:NEW", { title: "Romans (Revised)", type: "text.monograph.commentary", authors: "Hall, H." }],
+    ["LLS:EPISTLES", { title: "The Epistles of Paul", type: "text.monograph.commentary", authors: "Reed, R." }],
   ]);
   const read = (id: string, citation: string, confirmed: boolean) => { const logos = fakeLogos({ sheets: verse(citation), confirmed }); (logos.reader as unknown as { deps: ReaderDeps }).deps.library = library; return logos.reader.read(id, PASSAGE).then(({ identifiedBy }) => identifiedBy, (error: { code?: string }) => error.code); };
   it("are told apart by their author or edition", async () => {
@@ -232,6 +233,8 @@ describe("books with the same title", () => {
     expect(await read("LLS:HALL", "Reed, R. (1990). Romans. Press.", true)).toBe("wrong_book");
     expect(await read("LLS:HALL", "Hall, H. (2019). Romans (Revised). Press.", true)).toBe("wrong_book");
     expect(await read("LLS:NEW", "Hall, H. (2019). Romans (Revised). Press.", false)).toBe("citation");
+    expect(await read("LLS:HALL", "Reed, R. The Epistles of Paul (Romans 8:28). Press.", false)).toBe("wrong_book");
+    expect(await read("LLS:HALL", "Reed, R. The Epistles of Paul: Romans 8:28. Press.", true)).toBe("wrong_book");
   });
   it("need the history of Logos when the citation does not say which it is", async () => {
     expect(await read("LLS:REED", "Romans. (1990). Press.", true)).toBe("history");
@@ -244,6 +247,7 @@ describe("a chapter", () => {
   it("is not passed off as whole when Logos stops early", async () => {
     const read = (place: string, last: number, reference = "Romans 8") => fakeLogos({ place, sheets: chapter(last) }).reader.read("LLS:TEST", { kind: "bible", reference });
     expect(await read("Romans 8:1–11", 11)).toMatchObject({ stopsAt: 11 });
+    expect(await read("Romans 8", 2)).toMatchObject({ stopsAt: 2 });
     expect(await read("Romans 8", 39)).toMatchObject({ stopsAt: null });
     // Also when it is one verse, although some editions count one less.
     expect(await read("Romans 8:1–38", 38)).toMatchObject({ stopsAt: 38 });

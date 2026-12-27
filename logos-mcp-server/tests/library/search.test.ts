@@ -117,7 +117,7 @@ describe("the source text at a result", () => {
     steps.length = 0;
     expect(await reader.readResult("ships", second)).toMatchObject({ resourceId: "LLS:DICT", kind: "source_text", place: "", matched: true, identifiedBy: "citation", tidied: true });
     expect(steps).toEqual(["open", "tab", "choose", "tab", "read", `close all but not ${BOOK}`, `close all but not ${SEARCH}`]);
-    expect(asked.at(-1)).toEqual({ query: "ships", pages: "1", from: "226", to: "291", line: "The Test Dictionary (2 times)", heading: "On ships" });
+    expect(asked.at(-1)).toEqual({ query: "ships", pages: "1", from: "226", to: "291", line: "The Test Dictionary (2 times)", heading: "On ships", historyConfirmed: "yes" });
   });
 
   it("is named by its own heading, and never by the one that was recognised", async () => {

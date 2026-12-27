@@ -103,10 +103,16 @@ case "results", "choose":
   guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
   let query = value("query")
   guard !plain(query).isEmpty else { fail("a search needs a word") }
+  let exactQuery = searchIdentity(query)
+  let renderedQuery = input["historyConfirmed"] == "yes" ? exactQuery.replacingOccurrences(of: "\"", with: "") : exactQuery
   // Verify the exact query semantics before treating a panel's rows as its results.
   guard let (field, list, scope) = wait(8, { () -> (CGRect, CGRect, [String])? in
     let all = parts(mainWindow())
-    let fields = all.filter { role($0) == "AXTextField" && searchIdentity(string($0, "AXValue")) == searchIdentity(query) }.map(frame)
+    let fields = all.filter {
+      guard role($0) == "AXTextField" else { return false }
+      let shown = searchIdentity(string($0, "AXValue"))
+      return shown == exactQuery || shown == renderedQuery
+    }.map(frame)
     guard fields.count == 1 else { return nil }
     let field = fields[0]
     guard let list = all.filter({ role($0) == "AXTextArea" }).map(frame).first(where: { $0.minX <= field.minX && $0.maxX >= field.maxX && $0.minY >= field.maxY - 1 && $0.minY < field.maxY + 40 && $0.height > 150 }) else { return nil }
@@ -117,7 +123,7 @@ case "results", "choose":
     let until = Date().addingTimeInterval(seconds)
     var before: [UInt8] = []
     while Date() < until && Date() < deadline {
-      requireFront()
+      requireActiveClient()
       guard let whole = picture() else { return nil }
       guard let part = Part(whole, list) else { return nil }
       if part.pixels == before && part.pixels != unlike { return part }
@@ -151,7 +157,7 @@ case "results", "choose":
     var next: Part?
     // The first click only wakes the list.
     for _ in 0..<3 where next == nil {
-      requireFront()
+      requireActiveClient()
       guard let window = windowAt(spot) else { break }
       send(.leftMouseDown, spot, to: window); pause(0.03)
       send(.leftMouseUp, spot, to: window); pause(0.2)

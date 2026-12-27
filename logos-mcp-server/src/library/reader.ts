@@ -200,7 +200,10 @@ export class LibraryReader {
       const books = new Map([...this.deps.library()].map(([id, { title }]) => [id, title]));
       return this.exclusively(async () => {
         const link = buildSearchUrl(wanted, "books");
-        const { value: list, tidied } = await this.visit(link, [searchTarget(wanted)], () => { options.beforeOpen?.(); return this.list("results", { query: wanted, pages: String(screens) }); }, options.beforeOpen);
+        const { value: list, tidied } = await this.visit(link, [searchTarget(wanted)], (left) => {
+          options.beforeOpen?.();
+          return this.list("results", { query: wanted, pages: String(screens), ...(left.moved && left.mine ? { historyConfirmed: "yes" } : {}) });
+        }, options.beforeOpen);
         // Such a search can put text made by AI above the results. Nothing of that may pass for the owner's books.
         if (/smart/i.test(String(list.mode))) throw new Stop("smart_search", "The search panel of Logos is set to Smart. Set it to Precise, next to the search field, and try again.");
         if (!/precise/i.test(String(list.mode))) throw new Stop("search_mode_unknown", "The search mode could not be verified as Precise.");
@@ -254,10 +257,10 @@ export class LibraryReader {
     const library = this.deps.library(), books = result.candidates.filter((id) => library.has(id));
     if (!books.length) throw new Stop("unknown_book", `“${result.title}” is not certainly one of the books in the Logos library.`);
     const { screen, from, to, line } = result.at, link = buildSearchUrl(query, "books");
-    const { value, tidied } = await this.visit(link, [searchTarget(query)], async () => {
+    const { value, tidied } = await this.visit(link, [searchTarget(query)], async (search) => {
       const watches = books.map((resourceId) => this.deps.watch({ kind: "resource", resourceId }));
       beforeOpen?.();
-      const chosen = await this.list("choose", { query, pages: String(screen + 1), from: String(from), to: String(to), line, heading: result.heading });
+      const chosen = await this.list("choose", { query, pages: String(screen + 1), from: String(from), to: String(to), line, heading: result.heading, ...(search.moved && search.mine ? { historyConfirmed: "yes" } : {}) });
       return this.within({ tabs: String(chosen.tabs), away: "", mine: "" }, async (later) => {
         const arrived = await Promise.all(watches.map((watch) => watch(later)));
         return { opened: books.filter((_, i) => arrived[i] === true), ...stateOf(arrived) };
@@ -410,7 +413,13 @@ export class LibraryReader {
       }
     }
     if (!found.citation.trim()) throw new Stop("no_citation", "Logos did not supply a citation for this text.");
-    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: parts, from, stopsAt: stopsEarly(shown, place), ...(cutShort ? { cutShort } : {}), ...found, identifiedBy, pages: cutShort ? { read: (start!.sheets as Sheet[]).length, total: Number(start!.pages) } : { read: sheets.length, total }, link, linkOpens: "place", tidied };
+    const requested = bible && range && place.kind === "bible" ? parseShown(place.reference) : null;
+    const endChapter = requested ? requested.endChapter ?? requested.chapter : null;
+    const observed = found.verses.filter(({ chapter }) => chapter === endChapter).at(-1);
+    if (requested && requested.verse === undefined && found.verses.length && !observed) {
+      found.uncertain.unshift("The last chapter of the requested passage could not be verified in the preview.");
+    }
+    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: parts, from, stopsAt: stopsEarly(shown, place, observed?.to ?? observed?.verse), ...(cutShort ? { cutShort } : {}), ...found, identifiedBy, pages: cutShort ? { read: (start!.sheets as Sheet[]).length, total: Number(start!.pages) } : { read: sheets.length, total }, link, linkOpens: "place", tidied };
   }
 
   private assembled(read: HelperReply, options: Parameters<typeof assemble>[1]): PageText {
@@ -445,7 +454,9 @@ export class LibraryReader {
     let complete = true;
     for (const work of [
       async () => {
-        if (left.mine || Number((await this.step("tab", { tabs: left.tabs })).added) !== 0) return;
+        if (left.mine) return;
+        const tab = await this.step("tab", { tabs: left.tabs });
+        if (Number(tab.added) !== 0 || tab.unchanged === false) { complete = false; return; }
         // The owner's own tab goes back to where it was. Logos can be late to say that it went to another place.
         if (left.moved || (!left.there && (await left.look()))) await this.step("back");
         else if (!left.there) complete = false;

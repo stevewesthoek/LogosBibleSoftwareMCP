@@ -19,6 +19,7 @@ RunLoop.main.run()
 
 /** What both library helpers do: find the window, its tabs and its Print/Export window, without coming to the front. */
 export const LIBRARY_CONTROL = String.raw`${READING_CONTROL}${WINDOWS}
+import CryptoKit
 // ---- Reading a book ----
 
 /** The buttons that close tabs, from left to right. Logos gives them no name, but their size is their own. */
@@ -175,7 +176,7 @@ func contents(_ window: AXUIElement) -> [String: Any] {
   guard let triangle = inside(row, "AXDisclosureTriangle") else { return ["section": title(row), "above": above, "under": [String]()] }
   if attribute(triangle, "AXValue") as? Int != 1 {
     let before = rows().count
-    requireFront()
+    requireActiveClient()
     guard pressed(triangle), wait(2, { rows().count > before ? true : nil }) != nil else { return ["section": title(row), "above": above] }
   }
   var under: [String] = []
@@ -200,12 +201,26 @@ func shortcut(_ key: CGKeyCode) {
   }
 }
 
-/** Where each tab is, so that a later step can tell which one is new. */
+/** A visit-local tab identity from accessibility labels. Never identifies by coordinates. */
 func places(_ tabs: [AXUIElement]) -> [String] {
-  // Counted from the window, which the owner may move.
-  let main = frame(mainWindow())
-  return tabs.map { "\(Int(frame($0).minX - main.minX)),\(Int(frame($0).minY - main.minY))" }
+  guard let salt = input["ownerMarker"] else { return tabs.map { _ in "?" } }
+  return tabs.map { button in
+    var element = button
+    for level in 0..<4 {
+      if level > 0 && ["AXWindow", "AXTabGroup", "AXApplication"].contains(role(element)) { break }
+      let labels = (level == 0 ? ["AXIdentifier", "AXHelp", "AXDescription"] : ["AXIdentifier", "AXTitle", "AXHelp", "AXDescription"])
+        .map { string(element, $0) }.filter { !$0.isEmpty && !["close", "close tab", "tab"].contains($0.lowercased()) }
+      if !labels.isEmpty {
+        return SHA256.hash(data: Data((salt + "\n" + labels.joined(separator: "\n")).utf8))
+          .map { String(format: "%02x", $0) }.joined()
+      }
+      guard let parent = attribute(element, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+      element = parent as! AXUIElement
+    }
+    return "?"
+  }
 }
+func knownTabs(_ tabs: [String]) -> Bool { !tabs.contains("?") && Set(tabs).count == tabs.count }
 /** An empty spot in the bar at the left of the Logos window: the middle of the widest gap between its buttons. */
 func emptySpot() -> CGPoint? {
   let main = frame(mainWindow()), x = main.minX + 22
@@ -293,7 +308,9 @@ case "tab":
   requireWindow()
   let before = value("tabs").split(separator: ";").map(String.init), now = places(closeButtons())
   let new = now.filter { !before.contains($0) }
-  answer(["outcome": "done", "detail": "", "added": now.count - before.count, "mine": now.count == before.count + 1 && new.count == 1 ? new[0] : "", "ownerThere": inFront()])
+  let verified = knownTabs(before) && knownTabs(now)
+  let mine = verified && now.count == before.count + 1 && Set(before).isSubset(of: Set(now)) && new.count == 1 ? new[0] : ""
+  answer(["outcome": "done", "detail": "", "added": now.count - before.count, "mine": mine, "unchanged": verified && before == now, "ownerThere": inFront()])
 
 case "read":
   let window = openExport()
@@ -312,7 +329,7 @@ case "read":
   // Before the place alone is chosen, because that takes the tick away.
   let listed = input["contents"] == "yes" ? contents(window) : [:]
   if !whole {
-    requireFront()
+    requireActiveClient()
     guard attribute(choice, "AXEnabled") as? Bool != false, pressed(choice), wait(3, { attribute(choice, "AXValue") as? Int == 1 ? true : nil }) != nil else { fail("Logos does not export this place alone") }
   }
   let most = Int(value("pages")) ?? 1
@@ -322,7 +339,7 @@ case "read":
       let all = parts(window)
       // The button to the next page has no name. The one that prints does, and is never pressed.
       guard let label = pageLabel(all), let next = all[(label.at + 1)...].first(where: { role($0) == "AXButton" }), string(next, "AXTitle").isEmpty else { fail("the next page could not be shown") }
-      requireFront()
+      requireActiveClient()
       guard pressed(next) else { fail("the next page could not be shown") }
     }
     // A page fills in parts. It is complete when three looks agree.
@@ -330,7 +347,7 @@ case "read":
     let until = Date().addingTimeInterval(15)
     while Date() < until && same < 2 {
       pause(page == 1 ? 0.25 : 0.1)
-      requireFront()
+      requireActiveClient()
       let label = pageLabel(parts(window))
       let now = pieces(window, page: page).map { "\(frame($0)) \(string($0, "AXValue"))" }.joined(separator: "|") + "|\(label?.of ?? 0)"
       same = now == look && label?.page == page && now.contains("|") && !now.hasPrefix("|") ? same + 1 : 0
@@ -355,7 +372,7 @@ case "headings":
   for row in sections(window).filter({ level($0) == 0 }).reversed() {
     if Date() > until { complete = false; break }
     guard let triangle = inside(row, "AXDisclosureTriangle"), attribute(triangle, "AXValue") as? Int != 1 else { continue }
-    requireFront()
+    requireActiveClient()
     if pressed(triangle) { pause(0.05) }
   }
   pause(0.2)
@@ -374,11 +391,12 @@ case "close":
   let before = value("tabs").split(separator: ";").map(String.init), away = value("away"), mine = input["mine"] ?? ""
   let tabs = closeButtons()
   let locations = places(tabs), added = zip(tabs, locations).filter { $0.1 == mine }.map { $0.0 }
-  guard Set(locations).subtracting(mine.isEmpty ? [] : [mine]) == Set(before) else { fail("the tabs have changed") }
+  guard knownTabs(before), knownTabs(locations),
+        Set(locations).subtracting(mine.isEmpty ? [] : [mine]) == Set(before) else { fail("the tabs have changed or cannot be identified") }
   if !added.isEmpty {
     requireFront()
     guard tabs.count == before.count + 1, added.count == 1, pressed(added[0]) else { fail("the opened tab could not be told from the others") }
-    guard wait(3, { closeButtons().count == before.count ? true : nil }) != nil else { fail("the opened tab did not close") }
+    guard wait(3, { Set(places(closeButtons())) == Set(before) ? true : nil }) != nil else { fail("the opened tab did not close") }
   } else if tabs.count > before.count { fail("the opened tab could not be told from the others") }
   requireFront()
   if away == "hidden" { _ = logos.hide() }

@@ -750,6 +750,12 @@ describe("what the second review found", () => {
     list = { total: 1, results: [result(1, "PLAIN", "Chapter 5: Romans 9–11")] };
     expect(await failure(() => library().read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({ code: "no_section" });
   });
+  it("does not discover an opposite heading by reordering the words in the TOC", async () => {
+    headings = [{ title: "Case against mercy for sinners", level: 0 }];
+    list = { total: 0, results: [] };
+    expect(await failure(() => library().read({ resource: "olives", section: "Case for mercy" }))).toMatchObject({ code: "no_section" });
+    expect(calls.some((call) => call.includes("against"))).toBe(false);
+  });
   it("says how many results it leaves out, also of a list that was read to its end", async () => {
     list = { total: 9, results: Array.from({ length: 9 }, (_, i) => result(i + 1, "PLAIN", `Bread ${i}`)) };
     expect(await library().search({ query: "bread" })).toMatchObject({ found: 9, partial: expect.stringContaining("3 more results fit") });

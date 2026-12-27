@@ -79,10 +79,12 @@ export function coversPlace(shown: string, wanted: BookPlace): boolean {
 }
 
 /** The verse where Logos stops, when a whole chapter was asked for and it goes on after that. */
-export function stopsEarly(shown: string, wanted: BookPlace): number | null {
+export function stopsEarly(shown: string, wanted: BookPlace, observedLast?: number): number | null {
   if (wanted.kind !== "bible") return null;
   try {
-    const a = parseShown(shown), b = parseReference(wanted.reference), chapter = a.endChapter ?? a.chapter, last = lastVerse(a.book, chapter), end = a.endVerse ?? a.verse;
+    const a = parseShown(shown), b = parseReference(wanted.reference), chapter = a.endChapter ?? a.chapter, last = lastVerse(a.book, chapter);
+    const declaredLast = a.endVerse ?? a.verse;
+    const end = observedLast === undefined ? declaredLast : Math.min(observedLast, declaredLast ?? observedLast);
     return b.verse === undefined && chapter === (b.endChapter ?? b.chapter) && end !== undefined && last !== null && end < last ? end : null;
   } catch {
     return null;
@@ -124,7 +126,7 @@ const names = (citation: Set<string>, title: Set<string>) => {
  * that it fits better, such as the New King James Version for the King James Version.
  */
 export function citesBook(citation: string, title: string, library: Iterable<string>): boolean {
-  const cited = new Set(words(citation)), wanted = titleWords(title);
+  const cited = new Set(words(citation.replace(/\([^)]*\)/g, " "))), wanted = titleWords(title);
   if (!names(cited, wanted)) return false;
   const exact = [...wanted].every((word) => cited.has(word));
   for (const other of library) {
@@ -169,6 +171,10 @@ export function citesOther(citation: string, book: Named, library: Named[]): boo
     return its.some((word) => /\p{N}/u.test(word) && !wanted.has(word)) && its.every((word) => cited.has(word)) && surnames(authors).some((name) => cited.has(name));
   };
   if (library.some(volume)) return true;
+  const bibliographic = new Set(words(citation.replace(/\([^)]*\)/g, " ")));
+  if (!byOwn && library.some(({ title, authors }) =>
+    [...titleWords(title)].every((word) => bibliographic.has(word)) &&
+    surnames(authors).some((name) => !own.includes(name) && bibliographic.has(name)))) return true;
   if (!own.length || byOwn) return false;
   if (alike.some((other) => surnames(other.authors).some((name) => cited.has(name)))) return true;
   return alike.length ? null : false;

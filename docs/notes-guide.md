@@ -466,7 +466,7 @@ creating notes until you run `logos-notes changes`.
   anything else you share with it. **It also stays in the history of that conversation.** Claude Code keeps its
   conversations in files under `~/.claude/projects` on your Mac, for 30 days unless you set `cleanupPeriodDays`. ChatGPT keeps
   them in your account until you delete them. This tool cannot remove them.
-- While a book is open, `library-tab.json` holds tab geometry so the next reply can say that the owner may need to check Logos after an interruption. It holds no book title or text.
+- While a book is open, `library-tab.json` holds an opaque tab marker so the next reply can say that the owner may need to check Logos after an interruption. It holds no book title or text.
 - An assistant that may run commands as you could still change these settings or
   operate your screen. Use a mode that asks before commands when that matters.
 - The endpoint for ChatGPT listens on this Mac only and answers nobody without the

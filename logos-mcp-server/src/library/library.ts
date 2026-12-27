@@ -127,12 +127,12 @@ const FIGURES = ["one", "two", "three", "four", "five", "six", "seven", "eight",
 const inFigures = (text: string) => plain(text).replace(/^(chapter|part) (\w+)/, (all, kind, word) => (FIGURES.includes(word) ? `${kind} ${FIGURES.indexOf(word) + 1}` : all));
 /** The headings with all of these words, those with nothing else first. Numbers have to be the same: chapter 1 is not chapter 11. */
 function headingsLike(words: string, headings: Heading[]): Heading[] {
-  const wanted = inFigures(words), all = wanted.split(" "), number = /^(?:chapter |part )?(\d+)$/.exec(wanted)?.[1];
+  const wanted = inFigures(words), number = /^(?:chapter |part )?(\d+)$/.exec(wanted)?.[1];
   const same = headings.filter(({ title }) => inFigures(title) === wanted);
   if (same.length) return same;
   // “9. Title” is chapter 9 too, but “Psalm 9” is not.
   const numbered = number ? headings.filter(({ title }) => new RegExp(wanted.startsWith("part") ? `^${wanted}(?: |$)` : `^(?:chapter )?${number}(?: |$)`).test(inFigures(title))) : [];
-  return number ? numbered : headings.filter(({ title }) => { const own = inFigures(title).split(" "); return all.every((word) => own.includes(word)); });
+  return number ? numbered : headings.filter(({ title }) => ` ${inFigures(title)} `.includes(` ${wanted} `));
 }
 const highest = (headings: Heading[]) => { const top = headings.filter(({ level }) => level === 0); return top.length > 2 ? top : headings; };
 /** A heading that several chapters have, with the chapter in front. */

@@ -258,12 +258,15 @@ func requireOwnerIdle() {
   requireUnlocked()
   if ownerTookOver() && !inFront() { answer(["outcome": "owner_input", "detail": "Logos became the active app during the read"]) }
 }
-func requireCurrentCall() {
+func requireActiveClient() {
   requireFront()
   if let marker = input["cancelMarker"], FileManager.default.fileExists(atPath: marker) {
     cleanUp()
     answer(["outcome": "cancelled", "detail": "the client left"])
   }
+}
+func requireCurrentCall() {
+  requireActiveClient()
   if let seconds = input["callDeadline"].flatMap(Double.init), Date().timeIntervalSince1970 >= seconds {
     cleanUp()
     answer(["outcome": "no_time", "detail": "the call deadline passed"])
