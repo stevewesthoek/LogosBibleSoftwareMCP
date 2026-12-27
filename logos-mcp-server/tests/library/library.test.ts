@@ -41,6 +41,7 @@ const result = (rank: number, id: string | null, heading: string, place?: BookPl
   rank, heading, snippet: { kind: "approximate_snippet", text: `snlppet ${rank}` }, source: "", hits: 1, resourceId: id && `LLS:${id}`, candidates: [], title: BOOKS.find((b) => b.resourceId === `LLS:${id}`)?.title ?? "Unclear",
   places: place ? [place] : [], link: place ? `logosres:${id}` : null, at: { screen: 0, from: 1, to: 2, line: "" },
 });
+const ALL_BOOKS = ["All Books", "All Text", "All Passages"];
 
 let settings: LibrarySettings, used: number, clock: number, calls: string[], texts: Record<string, Partial<ReadText> | Stop>, list: { results: SearchResult[]; total: number | null }, headings: { title: string; level: number }[];
 beforeEach(() => {
@@ -66,7 +67,7 @@ function library(change: Partial<LibraryDeps["reader"]> = {}): Library {
         if (own instanceof Stop) throw own;
         return text(id, at, own);
       },
-      search: async (query, options) => { calls.push(`search ${query} ${options?.screens}`); return { query, scope: ["All Books"], link: "", tidied: true, unread: 0, joined: true, ...list }; },
+      search: async (query, options) => { calls.push(`search ${query} ${options?.screens}`); return { query, scope: ALL_BOOKS, link: "", tidied: true, unread: 0, joined: true, ...list }; },
       readResult: async (query, found, options) => {
         calls.push(`result ${found.rank} of ${query}${options?.scope ? " whole" : ""}`);
         const own = text(found.resourceId ?? "LLS:PLAIN", "Page 12", { section: found.heading, ...texts.result as Partial<ReadText> });
@@ -91,7 +92,7 @@ describe("the name of a book", () => {
     expect(error.message).toContain("Nothing was read in its place");
   });
   it("does not drop an edition qualifier from a title, subtitle or parentheses", async () => {
-    for (const suffix of [" (Study Notes)", ": Revised Edition", " (2020)"]) {
+    for (const suffix of [" (Study Notes)", ": Revised Edition", " (2020)", " (Anglicised)"]) {
       const only = book("EDITION", `Harbour Bible${suffix}`, "", "Bible", "p");
       expect(await failure(() => pickBook("Harbour Bible", [only]))).toMatchObject({ code: "not_certain" });
       expect(pickBook(only.title, [only])).toBe(only);
@@ -132,7 +133,7 @@ describe("finding and searching", () => {
   });
   it("keeps to one book or type, and looks further for it", async () => {
     expect((await library().search({ query: "bread", type: "dictionary" }) as Answer).results).toMatchObject([{ title: "Harbour Dictionary" }]);
-    expect(await library().search({ query: "bread", resource: "FTV" })).toMatchObject({ onlyIn: "First Test Version", results: [], hint: expect.stringContaining("is from this book") });
+    expect(await library().search({ query: "bread", resource: "FTV" })).toMatchObject({ onlyIn: "First Test Version", results: [], hint: expect.stringContaining("verified as from this book"), unresolved: expect.any(String) });
     expect(calls).toEqual(["search bread 8", "search bread 8"]);
     expect(await failure(() => library().search({ query: "bread", type: "hymnal" }))).toMatchObject({ code: "not_owned" });
   });
@@ -155,6 +156,10 @@ describe("saying what was not looked at", () => {
     const shown = await library().search({ query: "bread" }) as Answer;
     expect(shown).toMatchObject({ partial: expect.stringContaining("book-text limit"), results: [{ snippet: "s" }] });
     expect(used).toBe(settings.day);
+  });
+  it("discloses a restricted Logos scope even when it parsed every row", async () => {
+    const mine = library({ search: async (query) => ({ query, scope: ["My Collection"], link: "", tidied: true, unread: 0, joined: true, ...list }) });
+    expect(await mine.search({ query: "bread" })).toMatchObject({ searched: ["My Collection"], partial: expect.any(String), scopeLimited: expect.any(String) });
   });
   it("finds the results of a book that shares its title, and says that the book is not certain", async () => {
     list = { total: 2, results: [{ ...result(1, null, "Peace"), title: "Romans", candidates: ["LLS:ROM1", "LLS:ROM2"] }, result(2, "PLAIN", "Peace")] };
@@ -384,7 +389,7 @@ describe("reading", () => {
   });
   it("looks for the rest of a title when the book prints the number on a line of its own", async () => {
     headings = [{ title: "Chapter Nineteen: Sails", level: 0 }, { title: "Chapter Nine: Oars (A. Sailor)", level: 0 }];
-    const search = async (query: string) => { calls.push(query); return { query, scope: [], link: "", tidied: true, unread: 0, joined: true, total: 1, results: query.includes("Nine") ? [] : [result(1, "PLAIN", "Oars")] }; };
+    const search = async (query: string) => { calls.push(query); return { query, scope: ALL_BOOKS, link: "", tidied: true, unread: 0, joined: true, total: 1, results: query.includes("Nine") ? [] : [result(1, "PLAIN", "Oars")] }; };
     texts.result = { above: ["Chapter Nine"] };
     await library({ search }).read({ resource: "olives", section: "Chapter 9" });
     expect(calls.slice(1)).toEqual(['heading:"Chapter Nine Oars"', 'heading:"Oars"', 'result 1 of heading:"Oars" whole']);
@@ -478,13 +483,21 @@ describe("limits", () => {
     expect(await failure(() => library().read({ resource: "FTV", passage: "Romans 8:28" }))).toMatchObject({ code: "daily_limit" });
     expect(await failure(() => library().compare({ passage: "Romans 8:28" }))).toMatchObject({ code: "daily_limit" });
   });
-  it("counts per day, and keeps nothing but the number", () => {
+  it("counts per day, and keeps nothing but the number", async () => {
     const noon = new Date(2026, 0, 5, 12).getTime();
-    countUse(dir, 100, noon);
-    countUse(dir, 50, noon);
+    await countUse(dir, 100, 200, () => noon);
+    await countUse(dir, 50, 200, () => noon);
     expect(usedToday(dir, noon)).toBe(150);
     expect(usedToday(dir, noon + 86_400_000)).toBe(0);
     expect(JSON.parse(readFileSync(join(dir, "library-usage.json"), "utf8"))).toEqual({ day: "2026-01-05", characters: 150 });
+  });
+  it("serializes competing charges and refuses unreadable usage data", async () => {
+    const charges = await Promise.allSettled([countUse(dir, 75, 100), countUse(dir, 75, 100)]);
+    expect(charges.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(charges.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "daily_limit" } });
+    expect(usedToday(dir)).toBe(75);
+    writeFileSync(join(dir, "library-usage.json"), "{}");
+    expect(await failure(() => countUse(dir, 1, 100))).toMatchObject({ code: "usage_unavailable" });
   });
   it("has settings of its own, with ChatGPT off until the owner turns it on", () => {
     expect(readLibrarySettings(dir)).toEqual({ chatgpt: false, answer: 12_000, comparison: 6, day: 500_000 });

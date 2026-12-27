@@ -26,16 +26,17 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 /** A Logos that answers like the helper, and remembers what it was asked. */
 function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Sheet[]; contents: object; newTab: boolean; confirmed: boolean | "there"; away: string; late: boolean; type: string; answers: Record<string, HelperReply[]> }> = {}) {
   const logos = { place: "Romans 8:28", sheets: [PAGE], newTab: true, confirmed: true, away: "", late: false, answers: {} as Record<string, HelperReply[]>, ...change };
-  const steps: string[] = [], reads: object[] = [];
+  const steps: string[] = [], reads: object[] = [], closes: object[] = [];
   let clock = 0;
   const deps: ReaderDeps = {
     dir,
     helper: async (command, request = {}) => {
-      steps.push(command === "close" ? [`close ${request.tabs}`, request.away, request.mine && `only ${request.mine}`].filter(Boolean).join(" ") : command);
+      steps.push(command === "close" ? [`close ${request.tabs}`, request.away].filter(Boolean).join(" ") : command);
+      if (command === "close") closes.push(request);
       const special = logos.answers[command]?.shift();
       if (special) return special;
       const done = { outcome: "done", detail: "" };
-      if (command === "open") return { ...done, tabs: TABS, away: logos.away };
+      if (command === "open") return { ...done, tabs: TABS, away: logos.away, epoch: "0:0:0:0" };
       if (command === "tab") return { ...done, added: logos.newTab ? 1 : 0, mine: logos.newTab ? MINE : "" };
       if (command === "read") { reads.push({ scope: request.scope, contents: request.contents }); return { ...done, place: logos.place, pages: 1, sheets: request.scope === "section" ? logos.whole ?? logos.sheets : logos.sheets, ...(request.contents ? logos.contents : {}) }; }
       return done;
@@ -50,7 +51,7 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Shee
     sleep: async (ms) => void (clock += ms),
     now: () => clock,
   };
-  return { reader: new LibraryReader(deps), steps, reads };
+  return { reader: new LibraryReader(deps), steps, reads, closes };
 }
 const ELSEWHERE = { outcome: "elsewhere", detail: "Logos has no window on the desktop in use" };
 const IN_USE = { outcome: "in_use", detail: "Logos is being used" };
@@ -309,8 +310,9 @@ describe("the owner comes first", () => {
     expect(steps).toEqual(["open", "tab", "read"]);
   });
   it("leaves a tab alone when it is not certainly its own, and says so", async () => {
-    const { reader } = fakeLogos({ answers: { close: [IN_USE, { outcome: "not_done", detail: "the opened tab could not be told from the others" }] } });
+    const { reader, closes } = fakeLogos({ answers: { close: [{ outcome: "owner_input", detail: "The hardware input count changed" }] } });
     expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    expect(closes).toEqual([{ tabs: TABS, away: "", mine: MINE, epoch: "0:0:0:0" }]);
   });
   it("refuses at once when Logos is on another desktop", async () => {
     const { reader, steps } = fakeLogos({ answers: { open: [ELSEWHERE] } });
@@ -422,7 +424,6 @@ describe("what the second review found", () => {
   it("asks for time before each further visit for a search result", async () => {
     const reader = on({ sheets: [sheet([[["Other words.", 12]]], "Stott, J. (1994). The message of Romans. IVP.")], place: "Page 5" });
     const found = { rank: 1, heading: "x", snippet: { kind: "approximate_snippet", text: "nothing like that at all" }, source: "", hits: 1, resourceId: "LLS:STOTT", candidates: ["LLS:STOTT"], title: "Romans", places: [{ kind: "page", page: "5" }], link: null, at: { screen: 0, from: 1, to: 2, line: "" } } as const;
-    // What was read is given, with the doubt, and Logos is not opened again.
-    expect(await reader.readResult("x", found as never, { goOn: () => false })).toMatchObject({ text: "Other words.", matched: false });
+    expect(await code(() => reader.readResult("x", found as never, { goOn: () => false }))).toBe("no_time");
   });
 });

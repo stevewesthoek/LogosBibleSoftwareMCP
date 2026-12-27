@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { z } from "zod";
+import { acquireLock } from "../writer/journal.js";
 import { Stop } from "../writer/types.js";
 
 /** How much each limit may be, and what it is when the owner has not chosen. */
@@ -49,7 +50,7 @@ function write(dir: string, path: string, value: object): void {
 /** Only the owner's command calls this. */
 export const saveLibrarySettings = (dir: string, settings: LibrarySettings) => write(dir, librarySettingsPath(dir), SettingsSchema.parse(settings));
 
-const UsageSchema = z.object({ day: z.string(), characters: z.number().min(0) });
+const UsageSchema = z.strictObject({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), characters: z.number().int().min(0) });
 const today = (now: number) => new Date(now).toLocaleDateString("sv");
 
 /** How many characters of book text were given today. Only the number is kept, never which books. */
@@ -57,8 +58,23 @@ export function usedToday(dir: string, now = Date.now()): number {
   try {
     const { day, characters } = UsageSchema.parse(JSON.parse(readFileSync(usagePath(dir), "utf8")));
     return day === today(now) ? characters : 0;
-  } catch {
-    return 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw new Stop("usage_unavailable", "The daily library usage counter could not be verified. Check it on the Mac before reading again.");
   }
 }
-export const countUse = (dir: string, characters: number, now = Date.now()) => write(dir, usagePath(dir), { day: today(now), characters: usedToday(dir, now) + characters });
+
+/** Commits usage across the stdio and HTTP processes before either returns text. */
+export async function countUse(dir: string, characters: number, limit: number, now = Date.now, signal?: AbortSignal): Promise<void> {
+  if (!characters) return;
+  const release = await acquireLock(dir, 2, "library-usage.lock");
+  if (!release) throw new Stop("busy", "Another library response is recording its usage. Try again in a moment.");
+  try {
+    if (signal?.aborted) throw new Stop("cancelled", "The client no longer waits for this.");
+    const time = now(), total = usedToday(dir, time) + characters;
+    if (total > limit) throw new Stop("daily_limit", "Another library response used part of today's remaining allowance. Try again with a smaller request.");
+    write(dir, usagePath(dir), { day: today(time), characters: total });
+  } finally {
+    await release();
+  }
+}

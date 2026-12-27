@@ -15,7 +15,7 @@ export interface LibraryDeps {
   settings: () => LibrarySettings;
   /** Characters of book text that were given today. */
   used: () => number;
-  count: (characters: number) => void;
+  count: (characters: number, limit: number, signal?: AbortSignal) => void | Promise<void>;
   now: () => number;
 }
 
@@ -73,7 +73,13 @@ const editionWord = (word: string) => OTHER_BOOK.has(word) || /^(?:(?:18|19|20)\
 export function pickBook(name: string, books: FoundBook[]): FoundBook {
   const wanted = plain(name), short = solid(name), words = wanted.split(" ").filter(Boolean);
   const main = (title: string) => plain(title.replace(/\([^)]*\)/g, " ").split(/: /)[0]).replace(/^the /, "");
-  const missingEdition = (title: string) => plain(title).replace(/\bnew testament\b/g, " ").split(" ").some((word) => editionWord(word) && !words.includes(word));
+  const missingEdition = (book: FoundBook) => {
+    const title = plain(book.title).replace(/\bnew testament\b/g, " ");
+    if (title.split(" ").some((word) => editionWord(word) && !words.includes(word))) return true;
+    // A Bible subtitle or bracketed qualifier can name an edition even without an edition keyword.
+    const bare = main(book.title), qualifier = title.slice(title.indexOf(bare) + bare.length).trim();
+    return /^(?:Interlinear )?Bible$/.test(book.type) && qualifier !== solid(book.abbreviation) && qualifier.split(" ").some((word) => word && !words.includes(word));
+  };
   const initials = (title: string) => (/\(/.test(title) ? "" : plain(title).split(" ").filter((word) => !["the", "of", "and", "a"].includes(word)).map((word) => word[0]).join(""));
   const abbreviated = words.length <= 2 && (/^[\p{Lu}\p{N} .-]{2,12}$/u.test(name.trim()) || (/^[a-z]{2,5}\d*$/i.test(name.trim()) && !/[aeiouy]/i.test(name.trim().slice(1, -1))) || ["niv", "esv", "nasb", "nrsv"].includes(short));
   const all = ({ title, authors, abbreviation }: FoundBook) => plain(`${title} ${authors} ${abbreviation}`).split(" ");
@@ -82,15 +88,13 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
     (book) => (book.abbreviation !== "" && solid(book.abbreviation) === short) || plain(book.title) === wanted,
     (book) => words.length === 1 && short.length > 2 && initials(book.title) === short,
     ...(abbreviated ? [] : [
-      (book: FoundBook) => main(book.title) === wanted.replace(/^the /, "") && !missingEdition(book.title),
+      (book: FoundBook) => main(book.title) === wanted.replace(/^the /, "") && !missingEdition(book),
       // “The King James” is the King James Version, and not the New King James Version.
-      (book: FoundBook) => main(book.title).replace(/ (?:version|bible|translation)$/, "") === wanted.replace(/^the /, "") && !missingEdition(book.title),
+      (book: FoundBook) => main(book.title).replace(/ (?:version|bible|translation)$/, "") === wanted.replace(/^the /, "") && !missingEdition(book),
       // Leaving words out is fine, but not those that make it another book, and nothing of the name of a translation.
       (book: FoundBook) => {
-        const own = all(book), title = plain(book.title).split(" "), extra = plain(book.title).replace(/\bnew testament\b/g, "").split(" ").filter((word) => !words.includes(word));
-        // With its author named, it is not taken for another one.
-        const byAuthor = plain(book.authors).split(" ").some((word) => word.length > 2 && words.includes(word) && !title.includes(word));
-        return words.every((word) => own.includes(word)) && (!missingEdition(book.title) || (byAuthor && !/Bible/.test(book.type))) && !(/^(?:version|bible|translation|testament)$/.test(words[words.length - 1]) && extra.some((word) => !["the", "holy", "a", "of"].includes(word) && !/\d/.test(word)));
+        const own = all(book), extra = plain(book.title).replace(/\bnew testament\b/g, "").split(" ").filter((word) => !words.includes(word));
+        return words.every((word) => own.includes(word)) && !missingEdition(book) && !(/^(?:version|bible|translation|testament)$/.test(words[words.length - 1]) && extra.some((word) => !["the", "holy", "a", "of"].includes(word) && !/\d/.test(word)));
       },
     ]),
   ];
@@ -143,7 +147,7 @@ function isAbove(wanted: string, title: string): boolean {
   if (own === asked || [title.replace(/ *\([^)]*\)$/, ""), shortName(title), title.split(": ")[0]].some((name) => inFigures(name) === asked)) return true;
   const [, kind = "chapter", its, rest] = number.exec(own) ?? [], [, askedKind = "chapter", mine, more] = number.exec(asked) ?? [];
   // “8:1–30 Assurance” is a passage, and not chapter 8 of the book.
-  return mine !== undefined && !/^\d+:\d/.test(title) && kind === askedKind && its === mine && (!more || rest.startsWith(more));
+  return mine !== undefined && !/^\d+:\d/.test(title) && kind === askedKind && its === mine && (!more || rest === more);
 }
 /** Whether all of these headings are above a part, in this order. */
 function areAbove(wanted: string[], above: string[]): boolean {
@@ -162,7 +166,8 @@ export function cut(text: string, from: number, most: number): { text: string; t
   return { text: piece.slice(0, to), to: from + to };
 }
 
-const isWhole = (list: LibrarySearch) => list.total !== null && list.results.length >= list.total && list.joined && !list.unread;
+const allBooks = (list: LibrarySearch) => ["All Books", "All Text", "All Passages"].every((label) => list.scope.includes(label));
+const isWhole = (list: LibrarySearch) => allBooks(list) && list.total !== null && list.results.length >= list.total && list.joined && !list.unread;
 const resultsLeft = (total: number | null, shown: number) => (total === null ? "Logos did not give an exact count." : total > shown ? `Logos reported ${total - shown} more.` : "The complete list could not be verified.");
 const telling = (title: string) => [...new Set(plain(title.split(": ")[0]).match(/\p{L}{4,}/gu) ?? [])].sort((a, b) => b.length - a.length).slice(0, 2);
 const queryWords = (heading: string) => heading.replace(/["“”:]/g, " ").replace(/\s+/g, " ").trim();
@@ -203,6 +208,7 @@ export class Library {
   private readonly working = new Set<Promise<unknown>>();
   private readonly calls = new AsyncLocalStorage<Call>();
   private last: Promise<unknown> = Promise.resolve();
+  private callsInFlight = 0;
   private closed = false;
   private warmed: Promise<unknown> | null = null;
   constructor(private readonly deps: LibraryDeps) {}
@@ -217,8 +223,20 @@ export class Library {
   }
 
   /** Does all that one request asks. What waits for its turn is not started when the client has left, or would no longer get the answer. */
-  serve<T>(work: () => Promise<T> | T, signal?: AbortSignal): Promise<T> {
-    return this.calls.run({ until: this.deps.now() + START_WITHIN_MS, signal }, async () => work());
+  async serve<T>(work: () => Promise<T> | T, signal?: AbortSignal): Promise<T> {
+    if (this.callsInFlight >= AT_ONCE) throw new Stop("busy", `There are already ${AT_ONCE} library requests in progress. Try again after one finishes.`);
+    const call = { until: this.deps.now() + START_WITHIN_MS, signal };
+    this.checkCanOpen(call);
+    this.callsInFlight++;
+    try {
+      return await this.calls.run(call, async () => {
+        if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
+        this.checkCanOpen(call);
+        return work();
+      });
+    } finally {
+      this.callsInFlight--;
+    }
   }
 
   /** Starts nothing new, and resolves when Logos is as it was. */
@@ -246,7 +264,6 @@ export class Library {
   }
 
   async search({ query, resource, type, limit = FOUND }: SearchRequest): Promise<object> {
-    if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
     const named = resource ? pickBook(resource, this.readable()) : null;
     const scoped = named ? [named] : type ? this.books({}) : null;
     const books = scoped && type ? scoped.filter(ofType(type)) : scoped;
@@ -257,7 +274,8 @@ export class Library {
     const list = await this.listed(query, allowed ? FILTERED_SCREENS : Math.min(SCREENS, Math.ceil(limit / PER_SCREEN)));
     // Books can have the same title. Then the result can be from this one.
     const fitting = list.results.filter((result) => !allowed || (result.resourceId !== null ? [result.resourceId] : result.candidates).some((id) => allowed.has(id)));
-    const id = this.keepSearch(list.query, fitting, allowed ?? undefined), all = isWhole(list);
+    const unresolved = allowed ? list.results.filter((result) => !result.resourceId && result.candidates.length !== 1).length : 0;
+    const id = this.keepSearch(list.query, fitting, allowed ?? undefined), all = isWhole(list) && !unresolved;
     const room = this.room(settings), shown: { result: SearchResult; snippet: string }[] = [];
     let remaining = room;
     for (const result of fitting.slice(0, limit)) {
@@ -269,21 +287,22 @@ export class Library {
     }
     const more = fitting.length - shown.length, clipped = shown.some(({ result, snippet }) => snippet.length < result.snippet.text.length);
     const limited = clipped || (more > 0 && shown.length < limit);
-    this.count(room - remaining);
+    await this.count(room - remaining, settings.day);
     return {
       kind: "approximate_snippets", note: "Not book text. Headings, snippets and places were recognised from the screen. They show where to read and must not be quoted. Read one with read_library and its result.",
       query: list.query, searched: list.scope, ...(named ? { onlyIn: named.title } : type ? { onlyIn: type } : {}),
       found: list.total ?? "more than Logos counts", looked: list.results.length,
-      ...(allowed ? { fitting: fitting.length } : {}),
+      ...(allowed ? { fitting: fitting.length } : {}), ...(unresolved ? { unresolved: `${unresolved} result${unresolved === 1 ? " has" : "s have"} uncertain book identity and may fit the filter.` } : {}),
       ...(all ? (more || limited ? { partial: limited ? "The book-text limit shortened or omitted snippets. Use narrower search terms." : `${more} more ${more === 1 ? "result fits" : "results fit"}. Raise the limit to see ${more === 1 ? "it" : "them"}.` } : {}) : { partial: allowed
-        ? `Logos lists the results of the whole library together, and only the first ${list.results.length} were looked through. ${more ? `${more} of those fit too and are not shown. ` : ""}${resource ? "This book" : "These books"} can have more. Do not say that this is all, or that there is nothing.`
+        ? `Only ${list.results.length} results in the reported search scope were looked through. ${more ? `${more} of those fit too and are not shown. ` : ""}${resource ? "This book" : "These books"} can have more. Do not say that this is all, or that there is nothing.`
         : `These are the first results. ${resultsLeft(list.total, shown.length)}` }),
       ...(!all && limited ? { snippetsLimited: "The book-text limit shortened or omitted snippets." } : {}),
       results: shown.map(({ result, snippet }) => ({
         result: `${id}-${result.rank}`, title: result.title, ...(result.resourceId ? {} : { bookUncertain: true }), heading: result.heading, snippet,
         ...(result.places.length ? { place: placeName(result.places[0]) } : {}), ...(result.link ? { link: result.link } : {}),
       })),
-      ...(shown.length ? {} : { hint: allowed && list.results.length ? `None of the ${list.results.length} results that were looked through is from ${resource ? "this book" : "these books"}. Use rarer words, or a phrase in quotation marks.` : "Use a few key words from the books, not a question. Try other words, or fewer." }),
+      ...(shown.length ? {} : { hint: allowed && list.results.length ? `None of the ${list.results.length} results that were looked through could be verified as from ${resource ? "this book" : "these books"}. Use rarer words, or a phrase in quotation marks.` : "Use a few key words from the books, not a question. Try other words, or fewer." }),
+      ...(!allBooks(list) ? { scopeLimited: "Logos did not report an unrestricted search scope. These results cannot establish what is in the whole library." } : {}),
       ...(list.unread || !list.joined ? { incomplete: "A part of the list could not be read." } : {}), ...this.untidy(list.tidied),
     };
   }
@@ -292,7 +311,6 @@ export class Library {
     const { resource, passage, page, headword, section, result, whole = false, footnotes = false, maxCharacters } = request;
     const places = [passage, page, headword, section, result].filter((part) => part !== undefined);
     if (places.length !== 1) throw new Stop("unclear_place", "Give exactly one of passage, page, headword, section or result.");
-    if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
     const settings = this.settings();
     this.room(settings);
     let chosen: string | undefined, text: ReadText | ResultText;
@@ -310,7 +328,7 @@ export class Library {
     const room = this.room(settings, maxCharacters);
     const from = context === null ? Math.min(request.offset ?? text.from, all.length) : Math.max(0, all.indexOf(context));
     const piece = cut(all, from, context === null ? room : Math.min(room, context.length)), wanted = passage?.trim();
-    this.count(piece.text.length);
+    await this.count(piece.text.length, settings.day);
     return {
       ...this.source(text), ...(chosen ? { chosen } : {}), ...(text.wider ? { askedFor: wanted, note: TOGETHER } : {}),
       text: piece.text,
@@ -323,7 +341,6 @@ export class Library {
   }
 
   async compare({ passage, resources, type = "bible", maxCharacters }: CompareRequest): Promise<object> {
-    if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
     const settings = this.settings(), started = this.deps.now(), place: BookPlace = { kind: "bible", reference: passage.trim() };
     if (resources && resources.length > settings.comparison) throw new Stop("too_many", `One comparison can have ${settings.comparison} books. Make more than one.`);
     this.room(settings);
@@ -345,6 +362,7 @@ export class Library {
         texts.push(await this.readPlace(book, place, false));
       } catch (error) {
         if (error instanceof Stop && error.code === "no_time") { later.push(book.title); continue; }
+        if (error instanceof Stop && error.code === "mac_locked") throw error;
         const forAll = error instanceof Stop && STOPS_ALL.includes(error.code);
         // Without any text this is a refusal, and not a comparison that found nothing.
         if (forAll && !texts.length) throw error;
@@ -358,7 +376,7 @@ export class Library {
     const size = (text: ReadText) => text.text.length - text.from;
     [...texts].sort((a, b) => size(a) - size(b)).forEach((text, i, sorted) => { const own = Math.min(size(text), Math.floor(left / (sorted.length - i))); share.set(text, own); left -= own; });
     const shown = texts.map((text) => ({ text, piece: cut(text.text, text.from, share.get(text)!) }));
-    this.count(shown.reduce((sum, { piece }) => sum + piece.text.length, 0));
+    await this.count(shown.reduce((sum, { piece }) => sum + piece.text.length, 0), settings.day);
     return {
       kind: "source_text", passage: place.reference, ...(resources?.length ? {} : { chosen: `No books were named, so these are the ones of this type that the owner uses most.` }),
       texts: shown.map(({ text, piece }) => ({
@@ -395,10 +413,12 @@ export class Library {
     return Math.min(wanted, answer, left);
   }
 
-  private count(characters: number): void {
+  private async count(characters: number, limit: number): Promise<void> {
     // Nobody gets the answer, so nothing was given.
-    if (this.calls.getStore()?.signal?.aborted) throw new Stop("cancelled", "The client no longer waits for this.");
-    this.deps.count(characters);
+    const signal = this.calls.getStore()?.signal;
+    if (signal?.aborted) throw new Stop("cancelled", "The client no longer waits for this.");
+    if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
+    await this.deps.count(characters, limit, signal);
   }
 
   private source(text: ReadText, kind = true): object {
@@ -526,7 +546,7 @@ export class Library {
     }
     const matched = direct.length ? direct : deeper;
     if (matched.length > 1) throw new Unclear("several_sections", `Several parts match “${path.join(PATH)}”. Give a page to select one.`, matched.map(({ place }) => ({ place })));
-    if (matched.length) return { ...matched[0], alone: Boolean(direct.length) && fitting.length <= TRIES };
+    if (matched.length) return { ...matched[0], alone: Boolean(direct.length) && fitting.length <= TRIES && isWhole(list) };
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
   }
 
@@ -617,6 +637,23 @@ export class Library {
     if (!this.hasTime(call)) throw new Stop("no_time", "There was no time left for this in one answer. Ask again with the same request: what was read and found so far is kept.");
   }
 
+  private async waitForTurn(before: Promise<unknown>, call?: Call): Promise<void> {
+    if (!call) { await before; return; }
+    this.checkCanOpen(call);
+    let timer: ReturnType<typeof setTimeout> | undefined, abort = () => {};
+    try {
+      await Promise.race([before, new Promise<never>((_, reject) => {
+        abort = () => reject(new Stop("cancelled", "The client no longer waits for this."));
+        call.signal?.addEventListener("abort", abort, { once: true });
+        timer = setTimeout(() => reject(new Stop("no_time", "The request ran out of time waiting for Logos. Ask again once the current read finishes.")), Math.max(0, call.until - this.deps.now()));
+      })]);
+    } finally {
+      clearTimeout(timer);
+      call.signal?.removeEventListener("abort", abort);
+    }
+    this.checkCanOpen(call);
+  }
+
   /** One after the other, because Logos shows one place at a time. */
   private work<T>(start: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new Stop("closing", "This server is ending."));
@@ -624,11 +661,11 @@ export class Library {
     this.warm();
     const call = this.calls.getStore(), before = this.last;
     const work = (async () => {
-      await before;
+      await this.waitForTurn(before, call);
       this.checkCanOpen(call);
       return start();
     })();
-    this.last = work.catch(() => {});
+    this.last = before.then(() => work.catch(() => {}));
     this.working.add(work);
     const done = () => void this.working.delete(work);
     work.then(done, done);
@@ -682,6 +719,6 @@ export function refusal(error: unknown): { reason: string; message: string; choi
 export function createLibrary(dir: string): Library {
   return new Library({
     reader: createReader(dir), books: findBooks, now: Date.now,
-    settings: () => readLibrarySettings(dir), used: () => usedToday(dir), count: (characters) => countUse(dir, characters),
+    settings: () => readLibrarySettings(dir), used: () => usedToday(dir), count: (characters, limit, signal) => countUse(dir, characters, limit, Date.now, signal),
   });
 }

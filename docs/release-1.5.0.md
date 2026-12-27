@@ -12,7 +12,7 @@ See the [acceptance checklist](acceptance-1.5.0.md) for qualification. The follo
 
 ## Install after approval
 
-1. Use Node 24, 25 or 26 and the existing npm prefix `/opt/homebrew`. Verify the SHA-256 of both the approved `logos-mcp-server-1.5.0.tgz` and the preserved `logos-mcp-server-1.4.0.tgz` against the qualification receipt. Confirm the installed version is 1.4.0 and use `logos-notes status` to check for waiting, running or unresolved requests. Finish or resolve any outstanding request before proceeding.
+1. Use Node 24, 25 or 26 and the existing npm prefix `/opt/homebrew`. Verify the SHA-256 of both the approved `logos-mcp-server-1.5.0.tgz` and the preserved `logos-mcp-server-1.4.0.tgz` against the qualification receipt. Confirm the installed version is 1.4.0. Pause new client requests and wait for active reads to finish. Call `get_change_request` with `waitSeconds: 0` on the existing Notes connection to check the latest request and use `logos-notes status` to check for unresolved work. Finish or resolve any outstanding request before proceeding.
 2. Leave the existing settings, request journal, endpoint and tunnel configuration in place. End old Claude sessions that use `logos-notes-mcp`. Use the absolute path to the verified package in this command.
 
    ```sh
@@ -26,7 +26,7 @@ See the [acceptance checklist](acceptance-1.5.0.md) for qualification. The follo
 
 ## Roll back to 1.4.0
 
-Finish any active request, close the candidate client sessions, verify the rollback archive and run:
+Pause new requests, finish active reads and changes, and use `get_change_request` and `logos-notes status` as in the upgrade preflight. Close the candidate client sessions, verify the rollback archive and run:
 
 ```sh
 npm install --global --prefix /opt/homebrew /absolute/path/logos-mcp-server-1.4.0.tgz

@@ -40,7 +40,7 @@ function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: Ret
       steps.push(command === "close" ? `close all but ${request.mine ? `not ${request.mine}` : request.tabs}` : command);
       const answer = special(command);
       if (answer) return answer;
-      if (command === "open") { links.push(request.link); followed = false; return { ...done, tabs: OWN, away: "" }; }
+      if (command === "open") { links.push(request.link); followed = false; return { ...done, tabs: OWN, away: "", epoch: "0:0:0:0" }; }
       if (command === "tab") return { ...done, added: 1, mine: followed ? BOOK : SEARCH };
       if (command === "read") return { ...done, ...(request.contents ? change.contents : {}), place: change.place ?? "", pages: 1, sheets: [change.text ?? SHIPS] };
       return done;
@@ -51,7 +51,7 @@ function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: Ret
       const answer = special(command);
       if (answer) return answer;
       if (command === "results") return { ...done, scope: ["All Books"], mode: "Precise", pages: LIST };
-      if (command === "choose") { followed = true; return { ...done, tabs: WITH_SEARCH }; }
+      if (command === "choose") { followed = true; return { ...done, tabs: WITH_SEARCH, epoch: "0:0:0:0" }; }
       return done;
     },
     watch: (target: HistoryTarget) => async () => target.kind === "search" || (target.kind === "resource" && (change.opened ?? ["LLS:DICT"]).includes(target.resourceId)),
@@ -77,7 +77,7 @@ describe("searching the library", () => {
     expect(found).toMatchObject({ query: "old bread", total: 3, scope: ["All Books"], joined: true, unread: 0, tidied: true });
     expect(found.results.map((r) => r.resourceId)).toEqual(["LLS:HAND", "LLS:DICT", null]);
     expect(links).toEqual(["logos4:Search;kind=Books;q=old%20bread"]);
-    expect(steps).toEqual(["prepare", "open", "tab", "results", `close all but ${OWN}`]);
+    expect(steps).toEqual(["prepare", "open", "tab", "results", `close all but not ${SEARCH}`]);
     await reader.search("again");
     expect(steps.filter((step) => step === "prepare")).toHaveLength(1);
   });
@@ -93,13 +93,13 @@ describe("searching the library", () => {
   it("does not take part in a search that adds text made by AI", async () => {
     const { reader, steps } = fakeLogos({ answers: { results: [{ outcome: "done", detail: "", scope: [], mode: "fi! Smart v", pages: LIST }] } });
     expect(await failing(reader.search("bread"))).toBe("smart_search");
-    expect(steps.at(-1)).toBe(`close all but ${OWN}`);
+    expect(steps.at(-1)).toBe(`close all but not ${SEARCH}`);
   });
 
   it("closes its tab when the list cannot be read", async () => {
     const { reader, steps } = fakeLogos({ answers: { results: [{ outcome: "not_done", detail: "Logos did not finish this search" }] } });
     expect(await failing(reader.search("bread"))).toBe("not_read");
-    expect(steps.at(-1)).toBe(`close all but ${OWN}`);
+    expect(steps.at(-1)).toBe(`close all but not ${SEARCH}`);
   });
 });
 
@@ -116,8 +116,8 @@ describe("the source text at a result", () => {
     const second = (await reader.search("ships")).results[1];
     steps.length = 0;
     expect(await reader.readResult("ships", second)).toMatchObject({ resourceId: "LLS:DICT", kind: "source_text", place: "", matched: true, identifiedBy: "citation", tidied: true });
-    expect(steps).toEqual(["open", "tab", "choose", "tab", "read", `close all but ${WITH_SEARCH}`, `close all but ${OWN}`]);
-    expect(asked.at(-1)).toEqual({ query: "ships", pages: "1", from: "226", to: "291", line: "The Test Dictionary (2 times)" });
+    expect(steps).toEqual(["open", "tab", "choose", "tab", "read", `close all but not ${BOOK}`, `close all but not ${SEARCH}`]);
+    expect(asked.at(-1)).toEqual({ query: "ships", pages: "1", from: "226", to: "291", line: "The Test Dictionary (2 times)", heading: "On ships" });
   });
 
   it("is named by its own heading, and never by the one that was recognised", async () => {
@@ -185,9 +185,9 @@ describe("the source text at a result", () => {
     expect(await failing(reader.readResult("ships", (await reader.search("ships")).results[1]))).toBe("wrong_book");
   });
 
-  it("says so when the words are not in the text that Logos gave", async () => {
+  it("refuses the result when its words are not in the opened text", async () => {
     const { reader } = fakeLogos({ text: page("Something else.", "The Test Dictionary. (2020). Press.") });
-    expect(await reader.readResult("ships", (await reader.search("ships")).results[1])).toMatchObject({ matched: false, context: "Something else." });
+    expect(await failing(reader.readResult("ships", (await reader.search("ships")).results[1]))).toBe("wrong_place");
   });
 
   it("leaves both interrupted tabs alone when the owner comes to Logos halfway", async () => {

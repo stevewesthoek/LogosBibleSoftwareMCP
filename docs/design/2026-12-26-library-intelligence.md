@@ -354,7 +354,7 @@ Claude ─── logos-notes-mcp (stdio) ─────────────
 | `find_resources` | Owned resources by title, author, type, language or passage, and how each can be opened |
 | `search_library` | Ranked results: heading, snippet marked as approximate, resource, place |
 | `read_library` | One passage, page, headword, chapter, section or search result, with citation and link; an offset for more |
-| `compare_passage` | One passage in up to 6 named Bibles or commentaries |
+| `compare_library_passage` | One passage in up to 6 named Bibles or commentaries |
 
 Every answer says what kind of text it holds: `source_text`, `approximate_snippets`, `metadata` or
 `refused`. Summaries are left to the assistant and never labelled as source. The parameters are in the
@@ -366,8 +366,7 @@ Every answer says what kind of text it holds: `source_text`, `approximate_snippe
   nothing is returned but the reason and a link.
 - **No fallback to the screen.** If the background fails, the tool says so.
 - **The owner comes first.** If Logos is in front, a read waits and then gives up.
-- **Logos is left as it was found:** opened tabs are closed, and a minimized window is
-  minimized again.
+- **Logos cleanup:** when ownership is verified, opened tabs are closed and a minimized window is minimized again. When an interruption makes ownership uncertain, the owner can inspect any remaining tab or Print/Export window.
 - **Limits:** one section per call, 12,000 characters per answer, 6 resources per
   comparison, and 500,000 characters a day. The owner can change them on the Mac, an
   assistant can only ask for less. This is for study, not for copying books.

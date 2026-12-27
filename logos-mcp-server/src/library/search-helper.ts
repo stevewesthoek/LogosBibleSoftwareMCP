@@ -123,6 +123,8 @@ case "results", "choose":
   }
   guard let whole = picture(), let head = Part(whole, CGRect(x: list.minX, y: field.minY, width: field.minX - list.minX, height: field.height)) else { fail("the Logos window could not be pictured") }
   let mode = head.lines().compactMap { $0["text"] as? String }.joined(separator: " ")
+  if mode.localizedCaseInsensitiveContains("Smart") { answer(["outcome": "smart_search", "detail": "Smart search is active"]) }
+  guard mode.localizedCaseInsensitiveContains("Precise") else { answer(["outcome": "search_mode_unknown", "detail": "Precise search could not be verified"]) }
   var pages: [[[String: Any]]] = []
   let until = Date().addingTimeInterval(25)
   var part: Part?
@@ -156,9 +158,13 @@ case "results", "choose":
   }
   if command == "choose" {
     // The same search gives the same list. The last line of the result proves it, and then a click on the first one opens the book there.
+    let heading = plain(value("heading"))
     guard pages.count == most, let from = Double(value("from")), let to = Double(value("to")), from > 0, from < Double(list.height), pages[most - 1].contains(where: { line in
       guard let box = line["box"] as? [Double], let text = line["text"] as? String else { return false }
       return abs(box[1] + box[3] / 2 - to) < 8 && plain(text) == plain(value("line"))
+    }), heading.isEmpty || pages[most - 1].contains(where: { line in
+      guard let box = line["box"] as? [Double], let text = line["text"] as? String, !plain(text).isEmpty else { return false }
+      return abs(box[1] + box[3] / 2 - from) < 8 && heading.hasPrefix(plain(text))
     }) else { fail("the list of results has changed") }
     let before = places(closeButtons()), spot = CGPoint(x: list.minX + 40, y: list.minY + from)
     // The first click can be spent on waking the list.
@@ -170,7 +176,7 @@ case "results", "choose":
       send(.leftMouseUp, spot, to: window)
       if wait(2.5, { closeButtons().count > before.count ? true : nil }) != nil { break }
     }
-    answer(["outcome": "done", "detail": "", "tabs": before.joined(separator: ";")])
+    answer(["outcome": "done", "detail": "", "tabs": before.joined(separator: ";"), "epoch": initialInput])
   }
   answer(["outcome": "done", "detail": "", "scope": scope, "mode": mode, "pages": pages])
 

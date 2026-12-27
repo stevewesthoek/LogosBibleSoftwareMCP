@@ -24,4 +24,4 @@ Use the connected Logos MCP app's tools only when the user asks about their own 
 
 ## Read-only boundary
 
-This connection can search and retrieve only. It has no tool for creating, editing, deleting, or otherwise changing Logos data. If asked to write to Logos, explain that the connected provider is read-only and offer to draft the text in the conversation.
+This connection retrieves personal study material. When the separate Logos Notes connection is available, use it for searches inside owned books, cited reads, edition comparisons, and requested note changes. The owner approves each change on the Mac. When only this provider is available, offer a draft in the conversation for a requested change.

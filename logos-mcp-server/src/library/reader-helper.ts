@@ -4,6 +4,20 @@ import { READING_CONTROL, WINDOWS } from "../writer/logos-control.js";
 export const LIBRARY_CONTROL = String.raw`${READING_CONTROL}${WINDOWS}
 // ---- Reading a book ----
 
+/** Use hardware input counters without collecting locations or keystrokes. */
+func inputEpoch() -> String {
+  [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown].map {
+    String(CGEventSource.counterForEventType(.hidSystemState, eventType: $0))
+  }.joined(separator: ":")
+}
+let initialInput = inputEpoch()
+func requireSameInput(_ before: String) {
+  requireFront()
+  guard !before.isEmpty && inputEpoch() == before else {
+    answer(["outcome": "owner_input", "detail": "The owner interacted with the Mac"])
+  }
+}
+
 /** The buttons that close tabs, from left to right. Logos gives them no name, but their size is their own. */
 func closeButtons() -> [AXUIElement] {
   var stack = [mainWindow()], found: [AXUIElement] = []
@@ -20,7 +34,7 @@ Thread.detachNewThread { while true { if getppid() == 1 { cleanUp(); letGo(); ex
 let printTitle = "Print/Export"
 func printWindow() -> AXUIElement? { windows().first { string($0, "AXTitle") == printTitle } }
 func closePrint(_ window: AXUIElement) {
-  guard !locked() else { return }
+  guard !locked(), !inFront(), let current = printWindow(), CFEqual(current, window), inputEpoch() == initialInput else { return }
   if let button = attribute(window, "AXCloseButton") { _ = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) }
 }
 func onDesktop(_ window: AXUIElement = mainWindow()) -> Bool {
@@ -120,12 +134,13 @@ func openExport() -> AXUIElement {
   guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
   if printWindow() != nil { fail("the Print/Export window is already open") }
   takeKeys()
-  cleanUp = { if let window = printWindow() { closePrint(window); pause(0.25) } }
   shortcut(35)
   guard let window = wait(6, printWindow) else { fail("Logos did not open its Print/Export window") }
+  cleanUp = { closePrint(window) }
   return window
 }
 func closeExport(_ window: AXUIElement) {
+  requireSameInput(initialInput)
   closePrint(window)
   guard wait(3, { printWindow() == nil ? true : nil }) != nil else { fail("the Print/Export window did not close") }
 }
@@ -261,7 +276,7 @@ case "open":
   var refused = true
   NSWorkspace.shared.open([url], withApplicationAt: bundle, configuration: configuration) { app, _ in refused = app == nil; passed.signal() }
   guard passed.wait(timeout: .now() + 10) == .success, !refused else { fail("macOS did not pass the link on to Logos") }
-  answer(["outcome": "done", "detail": "", "tabs": tabs, "away": away])
+  answer(["outcome": "done", "detail": "", "tabs": tabs, "away": away, "epoch": initialInput])
 
 // Whether the link has opened a new tab, and where. A book that is already open keeps its own. This only looks.
 case "tab":
@@ -345,20 +360,18 @@ case "headings":
 // Leaves Logos as it was: without the tab that was opened, and out of sight if it was.
 case "close":
   requireWindow()
-  requireFront()
+  let epoch = value("epoch")
+  requireSameInput(epoch)
   let before = value("tabs").split(separator: ";").map(String.init), away = value("away"), mine = input["mine"] ?? ""
-  if mine.isEmpty, let window = printWindow() { closePrint(window); pause(0.25) }
   let tabs = closeButtons()
-  // Another tab at that place is told by the others: those have to be where they were.
-  if !mine.isEmpty && Set(places(tabs)).subtracting([mine]) != Set(before) { fail("the tabs have changed") }
-  // Once the owner has been in Logos, only the tab at exactly the remembered place is closed. Until then, it is the one that was not there before.
-  let added = zip(tabs, places(tabs)).filter { mine.isEmpty ? !before.contains($0.1) : $0.1 == mine }.map { $0.0 }
-  if mine.isEmpty ? tabs.count > before.count : !added.isEmpty {
-    requireFront()
+  let locations = places(tabs), added = zip(tabs, locations).filter { $0.1 == mine }.map { $0.0 }
+  guard Set(locations).subtracting(mine.isEmpty ? [] : [mine]) == Set(before) else { fail("the tabs have changed") }
+  if !added.isEmpty {
+    requireSameInput(epoch)
     guard tabs.count == before.count + 1, added.count == 1, pressed(added[0]) else { fail("the opened tab could not be told from the others") }
     guard wait(3, { closeButtons().count == before.count ? true : nil }) != nil else { fail("the opened tab did not close") }
   } else if tabs.count > before.count { fail("the opened tab could not be told from the others") }
-  requireFront()
+  requireSameInput(epoch)
   if away == "hidden" { _ = logos.hide() }
   if away == "minimized" { _ = AXUIElementSetAttributeValue(mainWindow(), "AXMinimized" as CFString, kCFBooleanTrue) }
   answer(["outcome": "done", "detail": ""])
@@ -366,6 +379,7 @@ case "close":
 // Returns a tab of the owner's to where it was.
 case "back":
   requireWindow()
+  requireSameInput(value("epoch"))
   takeKeys()
   shortcut(33)
   answer(["outcome": "done", "detail": ""])

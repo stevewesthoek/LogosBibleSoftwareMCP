@@ -347,9 +347,12 @@ For reading books:
 | `wrong_place` | The place that opened could not be verified. Give the exact heading, page or passage |
 | `in_use` | Finish using Logos, check for any leftover Print/Export window or tab, then ask again |
 | `other_desktop` | The Logos window is on another desktop (Space). Move it to the one in use |
-| `busy` | Too many places were asked for at once, or notes are being changed. Ask again in a moment |
+| `busy` | The library or notes server is busy. Ask again in a moment |
+| `owner_input` | Check Logos for any leftover Print/Export window or tab, then ask again |
+| `search_mode_unknown` | Verify that the search panel says **Precise** and try again |
 | `no_permission` | Allow Screen Recording, as [above](#read-your-books), and restart the app |
 | `daily_limit` | Wait for tomorrow, or raise the limit |
+| `usage_unavailable` | The daily usage file could not be verified. Check it on the Mac before reading again |
 | `chatgpt_off` | Turn it on, as above |
 
 A notebook whose creation ended as unclear is not on the list of notebooks this
@@ -443,13 +446,12 @@ creating notes until you run `logos-notes changes`.
 - Highlights and clippings can be read but not changed. Notes outside a notebook
   cannot be changed.
 - “Finished” means saved on this Mac. Syncing to your other devices is up to Logos.
-- A search looks through all your books. Limited to one book or type, it goes through the first 50 or so results
-  and keeps those that fit, so a book far down the list can be missed. Logos lists at most 100.
+- A search reports the scope displayed by Logos. A restricted or unverifiable scope is marked. Filtering by book or type uses the portion of the results read, so later or unidentified books can be missed.
 - Pictures without text, such as infographics, can be found but not read.
 - A chapter with parts is not returned as one text. The assistant reads the parts it needs, one by one.
 - Of two editions with exactly the same title, the answer asks which one you mean.
 - In a work of several volumes in one book, a page number can occur more than once. Check the place and the citation.
-- The daily limit is for one program at a time. If several assistants read at the same moment, it can be passed a little.
+- Local and remote processes share one daily character counter. A request can be refused if another process uses the remaining allowance first.
 - It can run at the same time as the study tools, but not while another program
   is clicking in Logos.
 
@@ -465,7 +467,7 @@ creating notes until you run `logos-notes changes`.
   anything else you share with it. **It also stays in the history of that conversation.** Claude Code keeps its
   conversations in files under `~/.claude/projects` on your Mac, for 30 days unless you set `cleanupPeriodDays`. ChatGPT keeps
   them in your account until you delete them. This tool cannot remove them.
-- While a book is open, `library-tab.json` holds where its tab is, so that it can still be closed after a crash. It does not say which book.
+- While a book is open, `library-tab.json` holds tab geometry so the next reply can say that the owner may need to check Logos after an interruption. It holds no book title or text.
 - An assistant that may run commands as you could still change these settings or
   operate your screen. Use a mode that asks before commands when that matters.
 - The endpoint for ChatGPT listens on this Mac only and answers nobody without the
