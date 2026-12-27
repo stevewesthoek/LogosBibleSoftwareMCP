@@ -1,13 +1,15 @@
 import { randomUUID } from "crypto";
 import type { Approval, ApprovalRequest } from "./approval.js";
 import { describePlan } from "./describe.js";
-import { acquireForChange, Journal, requireOldJournalSettled, type ChangeSummary, type StepResult } from "./journal.js";
+import { acquireForChange, Journal, onlyReading, requireOldJournalSettled, type ChangeSummary, type StepResult } from "./journal.js";
 import { compareAll, hasAnchor, NotesDatabase, type Fingerprints, type NoteRow } from "./notes-snapshot.js";
 import { hashText, permissionFor, type Operation } from "./operations.js";
 import { planChanges, type PlannedChange, type PlannedNotebook } from "./plan.js";
 import { LOGOS_APP, Stop, type AppStatus, type Mode, type NotebookTarget, type NotesUi, type StepReply, type WriterSettings } from "./types.js";
 
 export interface RunDeps {
+  /** How long a change waits for a book that is being read, when not the usual. */
+  readingWaitSeconds?: number;
   dir: string;
   ui: NotesUi;
   /** Throws a Stop when changes are off. */
@@ -98,7 +100,8 @@ function requireUnchanged(before: PlannedChange[], after: PlannedChange[]): void
 export async function runChanges(request: ChangeRequest, deps: RunDeps, onRecorded: (id: string) => void, signal: AbortSignal): Promise<void> {
   const { ui } = deps;
   loadAllowed(request, deps);
-  const release = await acquireForChange(deps.dir);
+  const release = await acquireForChange(deps.dir, deps.readingWaitSeconds);
+  if (!release && await onlyReading(deps.dir)) throw new Stop("busy", "A book is being read in Logos right now, so the owner was not asked. Try again in a moment.");
   if (!release) throw new Stop("busy", "Another request is waiting or running. Look it up with get_change_request, and submit this one when it has finished.");
   let previousApp = "";
   try {

@@ -12,7 +12,7 @@ if (process.platform !== "darwin") {
   process.exit(1);
 }
 
-const closed = whenClosed(process.stdin);
+const closed = whenClosed(process.stdin, process.stdout);
 const dir = writerDir(), library = createLibrary(dir);
 const requests = new ChangeRequests(systemDeps(dir), closed);
 const server = createNotesServer({ requests, library, remote: false });

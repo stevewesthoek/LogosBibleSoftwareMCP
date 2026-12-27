@@ -78,6 +78,37 @@ describe("what can change notes, and what cannot", () => {
     input.end();
     await vi.waitFor(() => expect(signal.aborted).toBe(true));
   });
+  const LOADER = join(ROOT, "node_modules", "tsx", "dist", "loader.mjs");
+  it.runIf(process.platform === "darwin")("ends in order when the client is gone and a reply cannot be written", async () => {
+    const child = spawn(process.execPath, ["--import", LOADER, join(src, "writer", "main.ts")], { cwd: ROOT, env: { PATH: process.env.PATH ?? "", HOME: home, NODE_NO_WARNINGS: "1" } });
+    let errors = "";
+    child.stderr.on("data", (d) => (errors += d));
+    const exited = new Promise((done) => child.once("exit", done));
+    const send = (id: number, method: string, params: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    send(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+    await new Promise((done) => child.stdout.once("data", done));
+    child.stdout.destroy();
+    send(2, "tools/list", {});
+    send(3, "tools/list", {});
+    expect([await exited, errors]).toEqual([0, ""]);
+  }, 20_000);
+  it("closes once, however often and by whichever signal it is asked", async () => {
+    const script = join(home, "ending.ts");
+    writeFileSync(script, `import { whenClosed } from ${JSON.stringify(join(src, "writer", "system.ts"))};
+      const alive = setInterval(() => {}, 1000);
+      whenClosed().addEventListener("abort", () => { console.log("closing"); setTimeout(() => clearInterval(alive), 500); });
+      console.log("ready");`);
+    const child = spawn(process.execPath, ["--import", LOADER, script], { stdio: ["ignore", "pipe", "ignore"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    const exited = new Promise((done) => child.once("close", done));
+    await vi.waitFor(() => expect(output).toContain("ready"), { timeout: 10_000 });
+    child.kill("SIGHUP");
+    await vi.waitFor(() => expect(output).toContain("closing"));
+    child.kill("SIGTERM");
+    child.kill("SIGINT");
+    expect([await exited, output]).toEqual([0, "ready\nclosing\n"]);
+  }, 20_000);
 });
 
 describe("the lock", () => {

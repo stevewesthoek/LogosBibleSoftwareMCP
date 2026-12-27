@@ -257,14 +257,27 @@ const READING_WAIT_SECONDS = 30;
  * The writer's lock for a change. A book that is being read is waited for,
  * because that takes seconds. Another change can take minutes, and is not.
  */
-export async function acquireForChange(dir: string): Promise<(() => Promise<void>) | null> {
+export async function acquireForChange(dir: string, waitSeconds = READING_WAIT_SECONDS): Promise<(() => Promise<void>) | null> {
   const free = await acquireLock(dir);
   if (free) return free;
   const reading = await acquireLock(dir, 0, READING_LOCK);
-  if (!reading) return acquireLock(dir, READING_WAIT_SECONDS);
+  if (!reading) return acquireLock(dir, waitSeconds);
   await reading();
   // The read may have ended between the two looks.
   return acquireLock(dir);
+}
+
+/**
+ * Whether it is a book, and no request, that keeps the lock. A read also holds
+ * its own lock while it waits for a change to end, so the journal is asked too.
+ */
+export async function onlyReading(dir: string): Promise<boolean> {
+  const free = await acquireLock(dir, 0, READING_LOCK);
+  if (free) {
+    await free();
+    return false;
+  }
+  return !new Journal(dir).records().some((r) => r.state === "waiting" || r.state === "running");
 }
 
 /**

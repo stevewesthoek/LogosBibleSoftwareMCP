@@ -9,7 +9,7 @@ import { ChangeRequests } from "./requests.js";
 import { createNotesServer } from "./server.js";
 import { writerDir } from "./settings.js";
 import { isProgram } from "../services/program.js";
-import { systemDeps } from "./system.js";
+import { systemDeps, whenClosed } from "./system.js";
 
 export const REMOTE_PORT = 3124;
 export const REMOTE_PATH = "/mcp";
@@ -35,11 +35,10 @@ if (isProgram(import.meta.url)) {
   const library = createLibrary(dir);
   const http = await startRemote(dir, requests, REMOTE_PORT, library);
   console.error(`Logos notes endpoint ready at http://127.0.0.1:${REMOTE_PORT}${REMOTE_PATH}`);
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.once(signal, () => {
-      http.close();
-      ending.abort();
-      void Promise.all([requests.idle(), library.close()]).finally(() => process.exit(0));
-    });
-  }
+  // Once, however often it is asked: a second signal must not end a change or a read half way.
+  whenClosed().addEventListener("abort", () => {
+    http.close();
+    ending.abort();
+    void Promise.all([requests.idle(), library.close()]).finally(() => process.exit(0));
+  });
 }
