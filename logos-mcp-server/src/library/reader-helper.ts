@@ -37,19 +37,71 @@ func elsewhere() -> Never {
   answer(["outcome": "elsewhere", "detail": "Logos has no window on the desktop in use"])
 }
 func requireWindow() { if windows().isEmpty { elsewhere() } }
-/** Everything in the Print/Export window, without the rows of its long list of sections. */
+/** Everything in the Print/Export window, without the rows of its long list of sections and the text on its pages. */
 func parts(_ window: AXUIElement) -> [AXUIElement] {
   var stack = [window], found: [AXUIElement] = []
   while let e = stack.popLast() {
     if Date() > deadline { fail("Logos took too long to answer") }
     found.append(e)
-    if role(e) != "AXOutline" { stack += children(e).reversed() }
+    if !["AXOutline", "AXPage"].contains(role(e)) { stack += children(e).reversed() }
   }
   return found
 }
-/** The pieces of text in the preview. Unlike the window's own labels, they are disabled. */
-func preview(_ window: AXUIElement) -> [String] {
-  parts(window).filter { role($0) == "AXStaticText" && attribute($0, "AXEnabled") as? Bool == false }.map { string($0, "AXValue") }
+/** Which page the preview shows, and how many there are. */
+func pageLabel(_ all: [AXUIElement]) -> (at: Int, page: Int, of: Int)? {
+  for (i, e) in all.enumerated() where role(e) == "AXStaticText" {
+    let numbers = string(e, "AXValue").components(separatedBy: " of ").compactMap { Int($0) }
+    if numbers.count == 2, string(e, "AXValue") == "\(numbers[0]) of \(numbers[1])" { return (i, numbers[0], numbers[1]) }
+  }
+  return nil
+}
+/** The pieces of text on one page. Unlike the window's own labels they are disabled, and before the page is shown they have no size. */
+func pieces(_ window: AXUIElement, page: Int) -> [AXUIElement] {
+  let sheets = parts(window).filter { role($0) == "AXPage" }
+  guard page <= sheets.count else { return [] }
+  var stack = [sheets[page - 1]], found: [AXUIElement] = []
+  while let e = stack.popLast() {
+    if Date() > deadline { fail("Logos took too long to answer") }
+    let kind = role(e)
+    if kind == "AXStaticText" { if frame(e).width > 0 && attribute(e, "AXEnabled") as? Bool == false { found.append(e) } } else { stack += children(e).reversed() }
+  }
+  return found
+}
+func about(_ e: AXUIElement, _ question: String, _ from: Int, _ count: Int) -> CFTypeRef? {
+  var range = CFRange(location: from, length: count), answer: CFTypeRef?
+  guard let asked = AXValueCreate(.cfRange, &range) else { return nil }
+  return AXUIElementCopyParameterizedAttributeValue(e, question as CFString, asked, &answer) == .success ? answer : nil
+}
+func box(_ e: AXUIElement, _ from: Int, _ count: Int) -> CGRect {
+  var rect = CGRect.zero
+  if let found = about(e, "AXBoundsForRange", from, count) { AXValueGetValue(found as! AXValue, .cgRect, &rect) }
+  return rect.isInfinite || rect.isNull ? .zero : rect
+}
+/** One page: its text with the letters it is set in, and where each piece and each line of it stands. */
+func sheet(_ window: AXUIElement, page: Int) -> [String: Any] {
+  var runs: [[Any]] = []
+  let whole = parts(window).filter { role($0) == "AXPage" }[page - 1]
+  if let count = attribute(whole, "AXNumberOfCharacters") as? Int, let styled = about(whole, "AXAttributedStringForRange", 0, count) as? NSAttributedString {
+    styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attributes, part, _ in
+      let font = attributes[NSAttributedString.Key("AXFont")] as? [String: Any] ?? [:]
+      runs.append([(styled.string as NSString).substring(with: part), font["AXFontSize"].flatMap { Double("\($0)") } ?? 0, font["AXFontName"] as? String ?? ""])
+    }
+  }
+  let found = pieces(window, page: page).map { e -> [String: Any] in
+    let text = string(e, "AXValue") as NSString, place = frame(e)
+    // Word by word: the words of one piece can stand on both sides of those of another.
+    var words: [[Double]] = [], from = 0
+    for word in (text as String).split(omittingEmptySubsequences: false, whereSeparator: { $0 == " " || $0 == "\n" }) {
+      let count = word.utf16.count
+      if count > 0 {
+        let spot = box(e, from, count)
+        words.append([Double(from), Double(count), Double(spot.minX), Double(spot.minY), Double(spot.width), Double(spot.height)])
+      }
+      from += count + 1
+    }
+    return ["text": text, "frame": [place.minX, place.minY, place.width, place.height].map { Double($0) }, "words": words]
+  }
+  return ["runs": runs, "pieces": found]
 }
 
 /** Command and a key, sent to Logos alone. */
@@ -155,23 +207,49 @@ case "read":
   cleanUp = { if let window = printWindow() { closePrint(window); pause(0.25) } }
   shortcut(35)
   guard let window = wait(6, printWindow) else { fail("Logos did not open its Print/Export window") }
-  // The preview fills in parts. It is complete when three looks agree.
-  var lines: [String] = [], same = 0
-  let until = Date().addingTimeInterval(15)
-  while Date() < until && same < 2 {
-    pause(0.25)
+  // Logos fills in the place that the link named. The preview shows the section around it, until that place is chosen.
+  let whole = value("scope") == "section"
+  var place = ""
+  guard let choice = wait(6, { () -> AXUIElement? in
+    let all = parts(window)
+    guard let field = all.firstIndex(where: { role($0) == "AXTextField" }) else { return nil }
+    place = string(all[field], "AXValue")
+    return place.isEmpty ? nil : all[..<field].last { role($0) == "AXRadioButton" }
+  }) else { fail("Logos has no text to export for this place") }
+  if !whole {
     requireFront()
-    let now = preview(window)
-    same = now == lines && !now.isEmpty ? same + 1 : 0
-    lines = now
+    guard attribute(choice, "AXEnabled") as? Bool != false, pressed(choice), wait(3, { attribute(choice, "AXValue") as? Int == 1 ? true : nil }) != nil else { fail("Logos does not export this place alone") }
   }
-  let all = parts(window)
-  let place = all.first { role($0) == "AXTextField" }.map { string($0, "AXValue") } ?? ""
-  let pages = all.lazy.map { string($0, "AXValue") }.first { $0.range(of: "^[0-9]+ of [0-9]+$", options: .regularExpression) != nil } ?? ""
-  if same < 2 { fail(lines.isEmpty ? "Logos shows no text to export for this place" : "the text kept changing") }
+  let most = Int(value("pages")) ?? 1
+  var sheets: [[String: Any]] = [], pages = 1, page = 1
+  repeat {
+    if page > 1 {
+      let all = parts(window)
+      // The button to the next page has no name. The one that prints does, and is never pressed.
+      guard let label = pageLabel(all), let next = all[(label.at + 1)...].first(where: { role($0) == "AXButton" }), string(next, "AXTitle").isEmpty else { fail("the next page could not be shown") }
+      requireFront()
+      guard pressed(next) else { fail("the next page could not be shown") }
+    }
+    // A page fills in parts. It is complete when three looks agree.
+    var look = "", same = 0
+    let until = Date().addingTimeInterval(15)
+    while Date() < until && same < 2 {
+      pause(page == 1 ? 0.25 : 0.1)
+      requireFront()
+      let label = pageLabel(parts(window))
+      let now = pieces(window, page: page).map { "\(frame($0)) \(string($0, "AXValue"))" }.joined(separator: "|") + "|\(label?.of ?? 0)"
+      same = now == look && label?.page == page && now.contains("|") && !now.hasPrefix("|") ? same + 1 : 0
+      look = now
+      pages = label?.of ?? 1
+    }
+    if same < 2 { fail(look.count < 5 ? "Logos has no text to export for this place" : "the text kept changing") }
+    sheets.append(sheet(window, page: page))
+    page += 1
+  } while page <= min(pages, most)
+  if !whole && attribute(choice, "AXValue") as? Int != 1 { fail("Logos does not export this place alone") }
   closePrint(window)
   guard wait(3, { printWindow() == nil ? true : nil }) != nil else { fail("the Print/Export window did not close") }
-  answer(["outcome": "done", "detail": "", "place": place, "pages": pages, "lines": lines])
+  answer(["outcome": "done", "detail": "", "place": place, "pages": pages, "sheets": sheets])
 
 // Leaves Logos as it was: without the tab that was opened, and out of sight if it was.
 case "close":

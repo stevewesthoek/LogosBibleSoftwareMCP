@@ -21,14 +21,23 @@ export function bookLink(resourceId: string, place: BookPlace): string {
 }
 
 const plain = (text: string) => text.normalize("NFC").trim().toLowerCase();
+/** Without vowel points, accents and breathings. */
+const bare = (text: string) => plain(text.normalize("NFKD").replace(/[\u0300-\u036f\u0591-\u05c7]/g, "")).replace(/ς/g, "σ");
+
+/** A place in the Bible as Logos names it. A psalm can start at its title, which stands before the first verse. */
+export const parseShown = (shown: string) => parseReference(shown.replace(/:title\b/, ":1"));
 
 /** Whether the place Logos names is the one that was asked for. Logos goes to a place nearby when a book lacks it. */
 export function isPlace(shown: string, wanted: BookPlace): boolean {
   if (wanted.kind === "page") return plain(shown) === plain(`Page ${wanted.page}`);
-  if (wanted.kind === "headword") return plain(shown) === plain(wanted.headword);
+  // Hebrew and Greek may be asked for without points or accents. With them, they have to be the same.
+  if (wanted.kind === "headword") return plain(shown) === plain(wanted.headword) || (/[\u0370-\u05ff\u1f00-\u1fff]/.test(wanted.headword) && plain(wanted.headword).replace(/ς/g, "σ") === bare(wanted.headword) && bare(shown) === bare(wanted.headword));
   try {
-    const a = parseReference(shown), b = parseReference(wanted.reference);
-    return a.book === b.book && a.chapter === b.chapter && (a.verse ?? 1) === (b.verse ?? 1);
+    const a = parseShown(shown), b = parseReference(wanted.reference);
+    if (a.book !== b.book || a.chapter !== b.chapter || (a.verse ?? 1) !== (b.verse ?? 1)) return false;
+    const last = (r: typeof a) => r.endChapter ?? r.chapter;
+    // For whole chapters, Logos adds the number of the last verse.
+    return last(a) === last(b) && (b.verse === undefined || (a.endVerse ?? a.verse) === (b.endVerse ?? b.verse));
   } catch {
     return false;
   }
@@ -48,11 +57,6 @@ const names = (citation: Set<string>, title: Set<string>) => {
   return title.size > 0 && missing.length <= title.size * 0.2 && !missing.some((word) => /\p{N}/u.test(word));
 };
 
-/** The citation that Logos puts under every text it exports, or nothing when there is none. */
-export function citationOf(lines: string[]): string {
-  return [...lines].reverse().find((line) => line.includes("Exported from Logos")) ?? "";
-}
-
 /**
  * Whether a citation is of this book, and not of another one in the library
  * that it fits better, such as the New King James Version for the King James Version.
@@ -68,4 +72,15 @@ export function citesBook(citation: string, title: string, library: Iterable<str
     if (longer || (!exact && rival.size >= wanted.size * 0.8)) return false;
   }
   return true;
+}
+
+/**
+ * Whether a citation leaves room for this book although it does not name its
+ * title: it names an author of the book, or nothing at all, and no other book.
+ */
+export function mayBeBook(citation: string, title: string, authors: string, library: Iterable<string>): boolean {
+  const cited = new Set(words(citation));
+  const byAuthor = authors.split(/[\t;]/).some((author) => { const [name] = words(author.split(",")[0]).slice(-1); return name && cited.has(name); });
+  if (cited.size && !byAuthor) return false;
+  return ![...library].some((other) => other !== title && [...titleWords(other)].every((word) => cited.has(word)));
 }

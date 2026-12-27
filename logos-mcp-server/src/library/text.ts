@@ -1,0 +1,381 @@
+import { HEBREW, mendSpaces, readings } from "./bidi.js";
+
+/**
+ * Puts the text of a book together from the pages of Logos's export preview.
+ *
+ * The preview is a set of printed pages. macOS says which letters stand where
+ * and in which font, but not always in reading order. So the lines are put in
+ * order by where they stand, and nothing is changed about the words themselves.
+ */
+
+/** Text, its size, and the name of its font. */
+export type Run = [text: string, size: number, font: string];
+/** A word of a piece: its place in the text, and where it stands. All 0 when macOS does not know. */
+export type Word = [from: number, count: number, x: number, y: number, width: number, height: number];
+export interface Piece {
+  text: string;
+  frame: [x: number, y: number, width: number, height: number];
+  words: Word[];
+}
+export interface Sheet { runs: Run[]; pieces: Piece[] }
+
+export interface PageText {
+  text: string;
+  /** Per verse, when the book numbers its verses. */
+  verses: { chapter: number; verse: number; text: string }[];
+  notes: string[];
+  /** The citation that Logos puts under every page. */
+  citation: string;
+  /** Lines whose order or spacing cannot be proven, as they are given in the text. */
+  uncertain: string[];
+}
+
+interface Letter { c: string; size: number; font: string; /** Begins a line on the page. */ starts?: boolean }
+/** A line of a page. Without a location, only the order of the lines is known. */
+interface Line { letters: Letter[]; x: number; y: number; right: number; height: number; /** Of the first word. */ word: number; located: boolean }
+
+const EXPORTED = "Exported from Logos";
+/** Fonts join letters such as ff and fi into one sign. The book has the letters. */
+const JOINED: Record<string, string> = { "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl", "\ufb06": "st" };
+const apart = (text: string) => text.replace(/[\ufb00-\ufb04\ufb06]/g, (c) => JOINED[c]);
+const say = (letters: Letter[]) => letters.map((l) => l.c).join("");
+const bold = (l: Letter) => /bold|black|heavy/i.test(l.font);
+
+/** The size that most letters have. */
+function mainSize(letters: Letter[]): number {
+  const count = new Map<number, number>();
+  for (const l of letters) if (l.c.trim()) count.set(Math.round(l.size * 10) / 10, (count.get(Math.round(l.size * 10) / 10) ?? 0) + 1);
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
+}
+
+const letters = (runs: Run[]): Letter[] => runs.flatMap(([text, size, font]) => text.split("").map((c) => ({ c, size, font })));
+
+/** A word, or another stretch of letters that stands together on the page. */
+interface Chunk { letters: Letter[]; piece: number; from: number; to: number; x: number; y: number; width: number; height: number }
+
+const CLOSING = /^[.,;:!?)\]’”]/;
+const spaces = (text: string) => text.replace(/\s/g, " ");
+
+/**
+ * Where each piece is in the text of its page.
+ *
+ * The pieces say where text stands, but they can lack a full stop or even a few
+ * words. The text of the page has everything, and so it decides what there is.
+ */
+function placesOf(sheet: Sheet, all: string): number[] {
+  const taken = new Array<boolean>(all.length).fill(false), found = new Array<number>(sheet.pieces.length).fill(-1);
+  const isFree = (at: number, text: string) => { for (let i = at; i < at + text.length; i++) if (taken[i] && all[i] !== " ") return false; return true; };
+  const stands = (at: number, text: string) => !/[\p{L}\p{N}]/u.test(all[at - 1] ?? " ") && !/[\p{L}\p{N}]/u.test(all[at + text.length] ?? " ");
+  // Long pieces first, so that a number such as 10 is not taken for one in the middle of a text.
+  for (const p of sheet.pieces.map((_, i) => i).sort((a, b) => sheet.pieces[b].text.length - sheet.pieces[a].text.length)) {
+    const text = spaces(sheet.pieces[p].text), places: number[] = [];
+    for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + 1)) if (isFree(at, text)) places.push(at);
+    // A piece whose text is taken already repeats another one.
+    found[p] = places.find((at) => stands(at, text)) ?? places[0] ?? -1;
+    if (found[p] >= 0) taken.fill(true, found[p], found[p] + text.length);
+  }
+  return found;
+}
+
+/** The lines of a page from top to bottom, each word where it stands. */
+function linesByPlace(sheet: Sheet, page: Letter[], places: number[], skip: Set<number>, end: number): Line[] {
+  const owner = new Array<Chunk | null>(page.length).fill(null), chunks: Chunk[] = [];
+  sheet.pieces.forEach((piece, p) => {
+    if (places[p] < 0) return;
+    let last: Chunk | null = null;
+    for (const [at, count, x, y, width, height] of piece.words) {
+      const from = places[p] + at, to = from + count;
+      if (height > 0 || !last) { last = { letters: [], piece: p, from, to, x, y, width, height }; chunks.push(last); } else { last.letters.push({ ...page[from], c: " " }); last.to = to; }
+      last.letters.push(...page.slice(from, to));
+      owner.fill(last, from, to);
+    }
+  });
+  // What no piece has stands behind the letters that it follows on the page.
+  for (let i = 0; i < end; i++) {
+    if (owner[i] || !page[i].c.trim()) continue;
+    let to = i, before = i - 1;
+    while (to < end && !owner[to]) to++;
+    while (before >= 0 && !owner[before]) before--;
+    const lost = page.slice(i, to).map((l) => (l.c.trim() ? l : { ...l, c: " " }));
+    while (!lost[lost.length - 1].c.trim()) lost.pop();
+    const chunk = before >= 0 ? owner[before] : null, next = owner[to] ?? null;
+    if (chunk && !skip.has(chunk.piece)) chunk.letters.push(...(i - before > 1 && !CLOSING.test(say(lost)) ? [{ ...lost[0], c: " " }] : []), ...lost);
+    else if (next) next.letters.unshift(...lost, { ...lost[0], c: " " });
+    i = to - 1;
+  }
+  const lines: Chunk[][] = [];
+  /** How high a line stands, by the size that most of its words have. */
+  const band = (line: Chunk[]) => [...line].sort((a, b) => line.filter((c) => Math.abs(c.height - b.height) < 1).length - line.filter((c) => Math.abs(c.height - a.height) < 1).length || a.x - b.x)[0];
+  for (const chunk of chunks.filter((c) => !skip.has(c.piece)).sort((a, b) => a.y + a.height / 2 - (b.y + b.height / 2) || a.x - b.x)) {
+    const line = [...lines].reverse().slice(0, 4).find((l) => {
+      const b = band(l);
+      return Math.min(b.y + b.height, chunk.y + chunk.height) - Math.max(b.y, chunk.y) > Math.min(b.height, chunk.height) * 0.5 && l.every((c) => c.x + c.width <= chunk.x + 1.5 || chunk.x + chunk.width <= c.x + 1.5);
+    });
+    if (line) line.push(chunk); else lines.push([chunk]);
+  }
+  return lines.map((line) => {
+    line.sort((a, b) => a.x - b.x);
+    const all = line.flatMap((chunk, i) => (i && apartFrom(line[i - 1], chunk, say(line[i + 1]?.letters ?? []), page) ? [{ ...chunk.letters[0], c: " " }, ...chunk.letters] : chunk.letters));
+    const { y, height } = band(line);
+    return { letters: all, x: line[0].x, y, height, right: Math.max(...line.map((c) => c.x + c.width)), word: line[0].width, located: true };
+  }).sort((a, b) => a.y - b.y);
+}
+
+/** Whether there is a space between two words that stand next to each other. */
+function apartFrom(a: Chunk, b: Chunk, next: string, page: Letter[]): boolean {
+  if (/\s$/.test(say(a.letters)) || /^\s/.test(say(b.letters))) return false;
+  const gap = (b.x - a.x - a.width) / Math.min(a.height, b.height);
+  // The mark of a note can stand between a word and its comma or dash. Three dots with spaces are something else.
+  const text = say(b.letters);
+  if ((CLOSING.test(text) && next !== "." && !say(a.letters).endsWith(".")) || /^—\S/.test(text)) return false;
+  return gap > (a.piece === b.piece && b.from === a.to + 1 && page[a.to].c === " " ? 0.05 : 0.12);
+}
+
+/**
+ * The lines of a page with Hebrew on it. macOS does not say where the words of
+ * such a page stand, so their order comes from the page itself.
+ */
+function linesByOrder(sheet: Sheet, page: Letter[], places: number[], skip: Set<number>, end: number, known: string, uncertain: string[]): Line[] {
+  const all = spaces(say(page)), ends = new Set<number>(), height = mainSize(page) * 1.4;
+  page.forEach((l, i) => { if (l.c === "\n") ends.add(i); });
+  const starts: { at: number; piece: Piece; lines: number }[] = [];
+  sheet.pieces.forEach((piece, p) => {
+    const lines = piece.text.split("\n");
+    let at = places[p];
+    if (at >= 0) starts.push({ at, piece, lines: lines.length });
+    // A piece that skips words is not in the page as a whole, but its lines are.
+    for (const line of lines) {
+      const from = places[p] >= 0 ? at : line.length > 8 ? all.indexOf(spaces(line)) : -1;
+      if (from > 0 && places[p] < 0) ends.add(from - 1);
+      if (from >= 0) ends.add(from + line.length);
+      at += line.length + 1;
+    }
+    if (skip.has(p) || places[p] < 0) return;
+    const tall = Math.round(piece.frame[3] / height), inside = sheet.pieces.some((other, o) => o !== p && !skip.has(o) && other.frame[1] > piece.frame[1] + height * 0.7 && other.frame[1] + other.frame[3] < piece.frame[1] + piece.frame[3] - height * 0.7);
+    if (inside || tall > lines.length * 1.8) uncertain.push(piece.text.replace(/\s+/g, " ").trim());
+  });
+  starts.sort((a, b) => a.at - b.at).forEach(({ at, piece }, i) => {
+    const before = starts[i - 1];
+    if (!before) return;
+    const step = before.piece.frame[3] / before.lines;
+    if (Math.abs(piece.frame[1] - before.piece.frame[1] - (before.lines - 1) * step) > step / 2) ends.add(at - 1);
+  });
+  const gone = new Set<number>(page.flatMap((_, i) => (i >= end ? [i] : [])));
+  for (const p of skip) if (places[p] >= 0) for (let i = 0; i < sheet.pieces[p].text.length; i++) gone.add(places[p] + i);
+  const lines: Line[] = [];
+  let line: Letter[] = [], y = 0;
+  const close = () => {
+    if (say(line).trim()) {
+      while (!line[line.length - 1].c.trim()) line.pop();
+      while (!line[0].c.trim()) line.shift();
+      let letters = line;
+      if (line.some((l) => HEBREW.test(l.c))) {
+        const read = readings(line), mended = mendSpaces(read[0] ?? line, known);
+        letters = mended.line;
+        if (read.length !== 1 || !mended.sure) uncertain.push(say(letters));
+      }
+      lines.push({ letters, x: 0, y: y++, right: 0, height: 0, word: 0, located: false });
+    }
+    line = [];
+  };
+  page.forEach((letter, i) => {
+    if (ends.has(i) && !letter.c.trim()) return close();
+    if (!gone.has(i)) line.push(letter);
+  });
+  close();
+  return lines;
+}
+
+/** The lines of a page, without its citation and page number. */
+function linesOf(sheet: Sheet, foot: Piece[], known: string, uncertain: string[]): Line[] {
+  const page = letters(sheet.runs), places = placesOf(sheet, spaces(say(page)));
+  const skip = new Set(sheet.pieces.flatMap((piece, p) => (foot.includes(piece) || (/^\d+$/.test(piece.text.trim()) && piece.frame[1] >= foot[0].frame[1]) ? [p] : [])));
+  const words = sheet.pieces.flatMap((piece, p) => (skip.has(p) ? [] : piece.words));
+  const end = citationIn(page, foot)?.from ?? Math.min(page.length, ...foot.map((piece) => places[sheet.pieces.indexOf(piece)]).filter((at) => at >= 0));
+  const lines = words.some((word) => word[5] > 0) ? linesByPlace(sheet, page, places, skip, end) : linesByOrder(sheet, page, places, skip, end, known, uncertain);
+  // Every letter above the citation has to be there once.
+  const count = (list: Letter[]) => list.filter((l) => /[\p{L}\p{N}]/u.test(l.c)).length;
+  if (count(lines.flatMap((line) => line.letters)) !== count(page.slice(0, end))) uncertain.push("A part of a page could not be placed, or came twice.");
+  return lines;
+}
+
+/** The citation as the text of the page has it. Its pieces can lack words. */
+function citationIn(page: Letter[], foot: Piece[]): { from: number; text: string } | null {
+  const all = spaces(say(page)), to = all.lastIndexOf(EXPORTED);
+  // A piece can lack a full stop here too, so only letters and numbers are compared.
+  const places: number[] = [], solid = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, ""), start = solid(foot[0].text).slice(0, 30);
+  for (let i = 0; i < to; i++) if (solid(all[i])) places.push(i);
+  const at = solid(all.slice(0, Math.max(to, 0))).lastIndexOf(start);
+  const from = to < 0 || foot[0].text.startsWith(EXPORTED) ? to : at < 0 ? -1 : places[at];
+  if (from < 0) return null;
+  const text = all.slice(from, to), bare = (t: string) => t.replace(/\s/g, "").length, pieces = foot.map((piece) => piece.text).join("");
+  return bare(text) >= bare(pieces.slice(0, pieces.indexOf(EXPORTED))) ? { from, text } : null;
+}
+
+/** Whether the text goes on after this line only because the line was full. */
+function runsOn(row: Line, next: Line, edge: number, longest: number): boolean {
+  if (row.located && next.located && next.word > 0) return row.right + row.height * 0.2 + next.word > edge;
+  return say(row.letters).trim().length + 1 + (say(next.letters).trim().split(" ")[0]?.length ?? 0) > longest * 0.9;
+}
+
+const SUPER: Record<string, string> = Object.fromEntries([..."0123456789"].map((c, i) => [c, "⁰¹²³⁴⁵⁶⁷⁸⁹"[i]]));
+const small = (l: Letter, size: number) => l.size > 0 && l.size <= size * 0.78;
+
+/** @throws When the pages are not an export of Logos, or not of one book. */
+export function assemble(sheets: Sheet[], options: { bible: boolean; known?: string; chapter?: number; verse?: number }): PageText {
+  const uncertain: string[] = [], citations = new Set<string>(), pages: Line[][] = [];
+  for (const sheet of sheets) {
+    const exported = [...sheet.pieces].reverse().find((piece) => piece.text.includes(EXPORTED));
+    if (!exported) throw new Error("a page has no citation");
+    // The citation can come in several pieces, close above each other.
+    const foot = [exported];
+    for (;;) {
+      const above = sheet.pieces.find((piece) => !foot.includes(piece) && Math.abs(piece.frame[1] + piece.frame[3] - foot[0].frame[1]) < 5);
+      if (!above) break;
+      foot.unshift(above);
+    }
+    const pieces = foot.map((piece) => piece.text).join("\n"), cited = citationIn(letters(sheet.runs), foot)?.text ?? pieces.slice(0, pieces.indexOf(EXPORTED));
+    citations.add(cited.replace(/-\n/g, "-").replace(/\s+/g, " ").trim());
+    pages.push(linesOf(sheet, foot, options.known ?? "", uncertain));
+  }
+  if (citations.size !== 1) throw new Error("the pages are not from one book");
+
+  const size = mainSize(pages.flat().flatMap((row) => row.letters));
+  const isNote = (row: Line) => { const own = mainSize(row.letters); return own >= size * 0.7 && own <= size * 0.94; };
+  const texts: Line[][] = [], notes: Line[][] = [];
+  for (const rows of pages) {
+    // Footnotes are at the bottom, in smaller letters, and one of them starts with its mark.
+    let from = rows.length;
+    while (from > 0 && isNote(rows[from - 1])) from--;
+    const marked = rows.slice(from).some((row) => row.letters[0].size < mainSize(row.letters) * 0.9);
+    if (!marked && !notes.at(-1)?.length) from = rows.length;
+    texts.push(rows.slice(0, from));
+    notes.push(rows.slice(from));
+  }
+
+  /** Joins lines into paragraphs. Only the ends of full lines are taken away. */
+  const join = (parts: Line[][]): Letter[] => {
+    const rows = parts.flatMap((page) => {
+      const located = page.filter((row) => row.located), edge = Math.max(0, ...located.map((row) => row.right)), left = Math.min(...located.map((row) => row.x));
+      const longest = Math.max(0, ...page.map((row) => say(row.letters).trim().length));
+      return page.map((row, i) => {
+        // A quotation that is set narrower has an edge of its own.
+        const same = (other: Line) => Math.abs(other.x - row.x) < 2;
+        let a = i, b = i;
+        while (a > 0 && same(page[a - 1])) a--;
+        while (b + 1 < page.length && same(page[b + 1])) b++;
+        const block = page.slice(a, b + 1), own = Math.max(...block.map((r) => r.right));
+        const narrow = row.x > left + 8 && own < edge - 8 && block.filter((r) => r.right > own - r.height * 1.5).length > 1;
+        return { row, edge: narrow ? own : edge, longest };
+      });
+    });
+    return rows.flatMap(({ row, edge, longest }, i) => {
+      const next = rows[i + 1]?.row, own = [{ ...row.letters[0], starts: true }, ...row.letters.slice(1)];
+      if (!next) return own;
+      const text = say(own), heading = mainSize(own) > size * 1.1 && mainSize(next.letters) <= size * 1.1;
+      const c = heading || !runsOn(row, next, edge, longest) ? "\n" : /[\p{L}\p{N}][-–—/]$|[\s—][“‘(\[⌊]$/u.test(text) && !/^(and|or|to|und|en|of)\b/.test(say(next.letters)) ? "" : " ";
+      return c && !(c === " " && text.endsWith(" ")) ? [...own, { ...own[own.length - 1], c, size: 0 }] : own;
+    });
+  };
+  // Greek editions set some commas and dots apart from their word, and even on the next line.
+  const clean = (text: string) => apart(text).normalize("NFC").replace(/([\u0370-\u03ff\u1f00-\u1fff])\s+(?=[.,;\u00b7\u0387\u02bc](?:\s|$))/g, "$1").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
+
+  const all = join(texts);
+  const verses = options.bible ? splitVerses(all, size, options.chapter ?? 1, options.verse ?? 1) : null;
+  /** Small raised letters: marks of notes in a Bible, and otherwise part of the text, such as in 𝔓⁴⁶. */
+  const plain = (list: Letter[], bible: boolean) => {
+    let out = "";
+    for (let i = 0; i < list.length; i++) {
+      if (!small(list[i], size)) { out += list[i].c; continue; }
+      let to = i;
+      while (to < list.length && list[to].size === list[i].size) to++;
+      const mark = say(list.slice(i, to));
+      // Capitals together are a word in small capitals, such as LORD.
+      if (!(bible && /^\s*[a-z0-9*†‡§|‖#,\s]{1,8}\s*$/i.test(mark) && !/[A-Z]{2}/.test(mark))) out += /^\s*[\d,–-]+\s*$/.test(mark) ? [...mark].map((c) => SUPER[c] ?? c).join("") : mark;
+      else {
+        // The space around a mark belongs to the mark when a comma or full stop follows.
+        const closes = /^[\s]*[.,;:!?)\]’”]/.test(say(list.slice(to, to + 3)));
+        if (closes) { out = out.trimEnd(); while (list[to]?.c === " ") to++; }
+        else if (/^\s|\s$/.test(mark)) out += " ";
+      }
+      i = to - 1;
+    }
+    return clean(out);
+  };
+  if (options.bible && !verses) uncertain.push("This book prints no verse numbers here, so the verses could not be checked.");
+  const noteText = clean(say(join(notes)));
+  return {
+    text: verses ? verses.map((v) => `${v.heading ? `${plain(v.heading, true)}\n` : ""}${v.verse}\u00a0${plain(v.letters, true)}`).join("\n") : plain(all, options.bible),
+    verses: verses?.map((v) => ({ chapter: v.chapter, verse: v.verse, text: plain(v.letters, true) })) ?? [],
+    notes: noteText ? noteText.split("\n") : [],
+    citation: [...citations][0],
+    uncertain,
+  };
+}
+
+interface Verse { chapter: number; verse: number; heading: Letter[] | null; letters: Letter[] }
+/** Cuts Bible text at its verse numbers: numbers that look alike and count on from the first verse. Null when the book has none. */
+function splitVerses(all: Letter[], size: number, chapter: number, verse: number): Verse[] | null {
+  const found: { at: number; to: number; chapter: number | null; verse: number; look: string }[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const { size: own, font } = all[i];
+    if (!own || !/\d/.test(all[i].c) || (i > 0 && all[i - 1].size === own && all[i - 1].font === font && /[\p{L}\p{N}:.]/u.test(all[i - 1].c))) continue;
+    let to = i;
+    while (to < all.length && all[to].size === own && all[to].font === font && /[\d:.]/.test(all[to].c)) to++;
+    while (all[to - 1].c === ".") to--;
+    const number = /^(?:(\d+)[:.])?(\d+)$/.exec(say(all.slice(i, to)));
+    // A large number is that of a chapter, and stands in for its first verse.
+    if (number && !number[1] && own > size * 1.2) found.push({ at: i, to, chapter: Number(number[2]), verse: 1, look: "" });
+    else if (number && (own < size * 0.95 || bold(all[i]))) found.push({ at: i, to, chapter: number[1] ? Number(number[1]) : null, verse: Number(number[2]), look: `${Math.round(own * 10)} ${font}` });
+    // Some books print the numbers like the text, each at the start of a line.
+    else if (number && all[i].starts && all[to]?.c === " ") found.push({ at: i, to, chapter: null, verse: Number(number[2]), look: "line" });
+    i = to - 1;
+  }
+  // Marks of notes are numbers too. The verses are the look that counts on for longest.
+  const count = (look: string) => {
+    const list: typeof found = [];
+    let now = { chapter, verse: verse - 1 };
+    for (const n of found) {
+      if (n.look && n.look !== look) continue;
+      // The number of the first verse can still follow, behind the title of a psalm.
+      const last = list[list.length - 1];
+      if (last && !last.look && n.look && n.verse === 1 && (n.chapter ?? last.chapter) === last.chapter) { list[list.length - 1] = { ...n, chapter: last.chapter }; continue; }
+      // Some books print no number at the first verse of a chapter.
+      if (!last && n.look && n.verse === verse + 1 && verse === 1 && /\p{L}/u.test(say(all.slice(0, n.at)))) { list.push({ at: 0, to: 0, chapter, verse, look: "" }); now = { chapter, verse }; }
+      const next = n.chapter === null || n.chapter === now.chapter ? now.chapter : n.chapter;
+      if (next === now.chapter ? n.verse === now.verse + 1 || (list.length > 0 && n.verse === now.verse + 2) : next === now.chapter + 1 && n.verse === 1) { list.push(n); now = { chapter: next, verse: n.verse }; }
+    }
+    return list;
+  };
+  const best = [...new Set(found.map((n) => n.look))].sort((a, b) => Number(a === "line") - Number(b === "line")).map(count).sort((a, b) => b.length - a.length)[0];
+  // An export can end with the heading of the next chapter, without any of its text.
+  while (best?.length > 1 && !best[best.length - 1].look && !/\p{L}/u.test(say(all.slice(best[best.length - 1].to)))) all = all.slice(0, all.lastIndexOf(all[best.pop()!.at]));
+  if (!best?.length) {
+    // The number at the very start tells which verse this is instead.
+    const other = found.find((n) => n.look && !say(all.slice(0, n.at)).trim());
+    return other ? [{ chapter: other.chapter ?? chapter, verse: other.verse, heading: null, letters: all.slice(other.to) }] : null;
+  }
+  let now = chapter;
+  const list = best.map((n, i) => {
+    now = n.chapter ?? now;
+    return { chapter: now, verse: n.verse, heading: null as Letter[] | null, letters: all.slice(n.to, best[i + 1]?.at) };
+  });
+  // A heading above a verse stands at the end of the verse before it.
+  const cut = (part: Letter[]): [Letter[], Letter[]] => {
+    let at = part.length;
+    for (;;) {
+      const text = say(part.slice(0, at)).replace(/\s+$/, ""), from = text.lastIndexOf("\n") + 1, line = part.slice(from, text.length);
+      if (!line.length || (from === 0 && part !== lead) || !(mainSize(line) > size * 1.1 || line.every((l) => bold(l) || !l.c.trim()))) return [part.slice(0, at), part.slice(at)];
+      at = from;
+      if (from === 0) return [[], part];
+    }
+  };
+  const lead = all.slice(0, best[0].at);
+  if (say(lead).trim()) list[0].heading = lead;
+  list.forEach((v, i) => {
+    const [own, heading] = cut(v.letters);
+    v.letters = own;
+    if (heading.length && list[i + 1]) list[i + 1].heading = heading;
+  });
+  return list;
+}

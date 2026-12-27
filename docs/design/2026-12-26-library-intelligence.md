@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-26 · **Target version:** 1.5.0 · **Starts from:** `3ed5115` · **Checked with:** Logos 56.0.0.0242, macOS 27.3
 
-**Status:** phase 1, the background reader, is built. No tool uses it yet, and nothing is
-installed or released.
+**Status:** phases 1 and 2, the background reader and exact texts, are built. No tool uses them
+yet, and nothing is installed or released.
 Results are tracked in the [acceptance checklist](../acceptance-1.5.0.md).
 
 ## Goal
@@ -60,9 +60,9 @@ were recognised as the right place by Logos's own location field and citation.
 
 ### Limits that were found
 
-- The location field reduces a range such as Romans 8:28-30 to its first verse. A range has
-  to be cut out of the section by its verse numbers.
-- Pointed Hebrew has spaces between some letters. They need to be removed.
+- A link with only a first verse gives that verse. Phase 2 opens the whole range.
+- Pointed Hebrew has spaces between some letters, and lines with Hebrew come in another order.
+  Phase 2 solves this.
 - The search panel cannot be exported, so its list has to be recognised from the screen.
 - The way events reach Logos is the one of 1.4.0. It relies on a macOS function that
   Apple does not document.
@@ -113,8 +113,8 @@ after the owner resized the window, and one after they clicked right after a boo
 refusals, the same five tabs after every read, Logos never in front (7,363 samples), no pointer event from
 programs and no clipboard change. The median was 4.9 s with the window open and 7.4 s from minimized.
 Of the 23 places that were read again, 22 gave the same text. One Bible passage had the same length
-but not the same text as its first read. This did not happen again in 6 more reads, and is not
-explained. Phase 2 has to settle it when it compares texts exactly.
+but not the same text as its first read. Phase 2 found the cause: the order in which macOS gives
+the verse numbers in the margin differed. The words were the same.
 
 **Not tested:** a locked Mac.
 
@@ -158,10 +158,58 @@ explained. Phase 2 has to settle it when it compares texts exactly.
   apart by their citation. A comparison of all 372 owned titles found no other kind of mix-up.
 - A King James verse was refused once, because Logos showed it two verses further, while
   the test suite was also running. 12 more reads of that book were right. The same request can be repeated.
-- The Hebrew lexicon opens at the pointed headword, so a request without vowel points is
-  refused, with the pointed form in the answer. Phase 2 has to solve this.
 - The Logos window must be on the Space in use. It can be behind other windows, minimized or hidden.
 - Once, Logos did not answer Command-P, and the read was refused. The next 15 reads were right.
+
+## Phase 2: exact text
+
+One request gives one place: a verse, a range (also across chapters), a chapter, a page, a headword,
+or the section that such a place is in. The answer has the text, the verses one by one, the
+footnotes apart, Logos's citation without its export line, and a list of what is uncertain.
+
+### Results on 2026-12-27
+
+| Check | Result |
+|---|---|
+| Bibles that Biblia also has (LEB, KJV, ASV, Darby, YLT, KJV Apocrypha) | 244 of 245 verses equal, letter for letter (29,166 characters). In the other one, Mark 16:8, the LEB prints a heading inside the verse that Biblia leaves out. It is kept |
+| SBL Greek New Testament, John 1:1-18 and Romans 5 | 39 of 39 verses equal to the official public text |
+| New King James Version, Romans 5 | 21 of 21 verses equal to a public page. The same text in three reads |
+| Dictionary article in the public domain (Easton, Aaron) | All 945 words equal to a public copy, in the same order |
+| Nothing lost | In all 23 texts from commentaries, books, dictionaries and lexicons, and in 12 from Bibles, every letter of the page is there exactly once. In the other 17 Bible texts only marks of notes, and one heading without text, are left out |
+| Hebrew | All 23 lines with Hebrew in the samples got one order that fits, or were marked as uncertain. The lexicon article on ברית was compared with a picture of the page |
+| Unpointed and unaccented headwords | ברית, חסד, אהב, שלום, λογος and χαρις open the right article |
+| Other Bibles read | NKJV, ESV, NASB 2020, CSB, Geneva 1599, JPS 1917, HSV and NBV |
+| Refusals | A commentary without the passage, and a passage that an Apocrypha edition divides otherwise |
+| Interference, 8 reads | Logos never in front (1,167 samples), no pointer event, no clipboard or Space change, the same five tabs |
+| Time | 4.3 to 12 s |
+
+### How it works
+
+- **The place.** A link with a range makes Logos fill in the range by itself. The reader only
+  chooses "place" instead of "section". The verse numbers in the text must then start and end
+  where the request does, or the read is refused.
+- **What is there** comes from the text of the whole preview page. The loose pieces of text that
+  macOS also gives can lack a full stop, or even a few words. They only say *where* a word stands.
+- **The order** comes from the position of every word. macOS sometimes gives words out of order.
+- **Hebrew.** On a page with Hebrew, macOS gives no positions, and it shuffles the line by the Unicode
+  rules for text from right to left. The reader undoes this. An order is accepted only when the same
+  rules lead back to what macOS gave, and the Hebrew letters are where the Hebrew font is. If more
+  than one order fits, or none, the line is marked as uncertain.
+- **Gaps inside Hebrew words** are closed only where no Hebrew word can end, or when the headword is known.
+- **What changes in the text:** joined letters such as "ﬁ" become plain ones, line ends of the preview
+  go, commas and dots that a Greek edition sets apart go to their word, and in Bibles the marks of notes
+  are left out. Everything else stays, such as the `⌊ ⌋` and `*` of the LEB.
+- **A check in every read** counts the letters. If one is lost or comes twice, the answer says so.
+- **Books that cite themselves by another title**, such as Easton's dictionary, are accepted only when
+  the author fits, no other owned title does, and Logos's history has the book in the reader's own
+  tab. The history lookup missed headwords until now, because Logos writes them in another order.
+
+### Limits
+
+- A page where text blocks overlap, such as one page of the ברית article, is marked as uncertain.
+- Commentaries number notes with raised figures. They stay in the text as ¹²³.
+- The library has no Hebrew Bible, so whole pages of Hebrew are not tested.
+- At most 25 printed pages for each read. The answer says how many there are.
 
 ## Architecture
 

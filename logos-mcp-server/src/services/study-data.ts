@@ -553,11 +553,12 @@ function readTargetRows(target: HistoryTarget): HistoryRow[] | null {
       target.kind === "resource" && target.resourceId !== undefined
         ? `Resource|Id=${target.resourceId}`
         : BOOKMARK_KIND[target.kind];
+    // In a dictionary, the headword comes before the ID.
     const rows = db.prepare(`
       SELECT Id, Title, Subtitle, LastVisited, Bookmark FROM History
-      WHERE IsDeleted = 0 AND (Bookmark LIKE ? ESCAPE '\\' OR Bookmark = ?)
+      WHERE IsDeleted = 0 AND (Bookmark LIKE ? ESCAPE '\\' OR Bookmark = ? OR Bookmark LIKE ? ESCAPE '\\')
       ORDER BY rowid
-    `).all(`${escapeLike(head)}|%`, head) as HistoryRow[];
+    `).all(`${escapeLike(head)}|%`, head, `${escapeLike(head).replace("Resource|", "Resource|Headword=%|")}|%`) as HistoryRow[];
     return rows.filter((r) => matchesIdentity(splitBookmark(r.Bookmark), target));
   } finally {
     db.close();

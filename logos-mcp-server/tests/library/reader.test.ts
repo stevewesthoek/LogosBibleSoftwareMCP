@@ -3,15 +3,19 @@ import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bookLink, citationOf, citesBook, isPlace } from "../../src/library/places.js";
+import { bookLink, citesBook, isPlace, mayBeBook } from "../../src/library/places.js";
 import { LibraryReader, type HelperReply, type ReaderDeps } from "../../src/library/reader.js";
 import { READER_SOURCE } from "../../src/library/reader-helper.js";
+import type { Sheet } from "../../src/library/text.js";
 import { acquireForChange, acquireLock, READING_LOCK } from "../../src/writer/journal.js";
 import { buildSwift } from "../../src/writer/swift-build.js";
+import { sheet } from "./sheets.js";
 
 const canBuild = process.platform === "darwin" && existsSync("/usr/bin/swiftc");
 const PASSAGE = { kind: "bible", reference: "Romans 8:28" } as const;
-const CITATION = "The Test Bible. (2020). Press.\nExported from Logos Bible Study, today.";
+const CITATION = "The Test Bible. (2020). Press.";
+const VERSE: Parameters<typeof sheet>[0] = [[["28 ", 9], ["And we know", 12]]];
+const PAGE = sheet(VERSE, CITATION);
 const TABS = "10,43;150,43", MINE = "290,43";
 const LATE = `close ${TABS} only ${MINE}`;
 
@@ -20,8 +24,8 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-reader-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A Logos that answers like the helper, and remembers what it was asked. */
-function fakeLogos(change: Partial<{ place: string; lines: string[]; newTab: boolean; confirmed: boolean; away: string; answers: Record<string, HelperReply[]> }> = {}) {
-  const logos = { place: "Romans 8:28", lines: ["28 And we know", CITATION], newTab: true, confirmed: true, away: "", answers: {} as Record<string, HelperReply[]>, ...change };
+function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; newTab: boolean; confirmed: boolean; away: string; answers: Record<string, HelperReply[]> }> = {}) {
+  const logos = { place: "Romans 8:28", sheets: [PAGE], newTab: true, confirmed: true, away: "", answers: {} as Record<string, HelperReply[]>, ...change };
   const steps: string[] = [];
   let clock = 0;
   const deps: ReaderDeps = {
@@ -33,11 +37,15 @@ function fakeLogos(change: Partial<{ place: string; lines: string[]; newTab: boo
       const done = { outcome: "done", detail: "" };
       if (command === "open") return { ...done, tabs: TABS, away: logos.away };
       if (command === "tab") return { ...done, added: logos.newTab ? 1 : 0, mine: logos.newTab ? MINE : "" };
-      if (command === "read") return { ...done, place: logos.place, pages: "1 of 1", lines: logos.lines };
+      if (command === "read") return { ...done, place: logos.place, pages: 1, sheets: logos.sheets };
       return done;
     },
     watch: () => async () => logos.confirmed,
-    library: () => new Map([["LLS:TEST", "The Test Bible (TB)"], ["LLS:TEST2", "The Second Test Bible"]]),
+    library: () => new Map([
+      ["LLS:TEST", { title: "The Test Bible (TB)", type: "text.monograph.bible", authors: "" }],
+      ["LLS:TEST2", { title: "The Second Test Bible", type: "text.monograph.bible", authors: "" }],
+      ["LLS:DICT", { title: "Smith’s Dictionary", type: "text.monograph.encyclopedia", authors: "Smith, A. B." }],
+    ]),
     sleep: async (ms) => void (clock += ms),
     now: () => clock,
   };
@@ -66,6 +74,17 @@ describe("places in books", () => {
     expect(isPlace("Covenant", { kind: "headword", headword: "covenant" })).toBe(true);
     expect(isPlace("Covenant Code", { kind: "headword", headword: "covenant" })).toBe(false);
   });
+  it.each([
+    ["Romans 5:1–21", "Romans 5", true], ["Romans 5", "Romans 5", true], ["Psalm 23:title–6", "Psalms 23", true], ["Romans 8:31–9:5", "Romans 8:31-9:5", true],
+    ["Romans 8:28", "Romans 8:28-30", false], ["Romans 8:28–30", "Romans 8:28", false], ["Romans 8:31–9:6", "Romans 8:31-9:5", false], ["Romans 8:28–29", "Romans 8:28-30", false],
+  ])("knows where a passage ends: %s for %s is %s", (shown, reference, same) => {
+    expect(isPlace(shown, { kind: "bible", reference })).toBe(same);
+  });
+  it.each([
+    ["בְּרִית", "ברית", true], ["λόγος", "λογος", true], ["λόγος", "λόγος", true], ["בְּרִית", "בָּרִית", false], ["ἀγάπη", "αγαπαω", false], ["Résumé", "resume", false],
+  ])("finds headwords without points or accents, and no others: %s for %s is %s", (shown, headword, same) => {
+    expect(isPlace(shown, { kind: "headword", headword })).toBe(same);
+  });
   it("recognises a book by its citation, also when Logos words the title a little differently", () => {
     expect(citesBook("Harris, W. (Ed.). (2012). The Lexham English\nBible. Lexham Press.", "The Lexham English Bible (LEB)", [])).toBe(true);
     expect(citesBook("Hahn, S. W. (2009). Kinship by covenant: a canonical approach to the\nfulfillment of God’s saving promises.", "Kinship by Covenant: A Canonical Approach to the Fulfilment of God’s Saving Promises", [])).toBe(true);
@@ -84,16 +103,18 @@ describe("places in books", () => {
     expect(citesBook(devotions[1], devotions[0], devotions)).toBe(false);
     expect(citesBook(devotions[0], devotions[0], devotions)).toBe(true);
   });
-  it("looks only at the citation, and not at the text above it", () => {
-    expect(citationOf(["This text is about The Test Bible.", CITATION, "3"])).toBe(CITATION);
-    expect(citationOf(["The Test Bible"])).toBe("");
+  it("leaves room for a book that cites itself by another title, but not for one by somebody else", () => {
+    const library = ["Smith’s Dictionary", "Another Work"];
+    expect(mayBeBook("Smith, A. B. (1900). In Illustrated Dictionary. Press.", library[0], "Smith, A. B.", library)).toBe(true);
+    expect(mayBeBook("Jones, C. (1900). In Illustrated Dictionary. Press.", library[0], "Smith, A. B.", library)).toBe(false);
+    expect(mayBeBook("Smith, A. B. (1900). Another work. Press.", library[0], "Smith, A. B.", library)).toBe(false);
   });
 });
 
 describe("reading a book", () => {
   it("reads, and closes the tab it opened", async () => {
     const { reader, steps } = fakeLogos({ away: "minimized" });
-    expect(await reader.read("LLS:TEST", PASSAGE)).toMatchObject({ resourceId: "LLS:TEST", place: "Romans 8:28", link: "logosres:LLS%3ATEST;ref=bible.Ro8.28", lines: ["28 And we know", CITATION], tidied: true });
+    expect(await reader.read("LLS:TEST", PASSAGE)).toMatchObject({ resourceId: "LLS:TEST", place: "Romans 8:28", link: "logosres:LLS%3ATEST;ref=bible.Ro8.28", text: "28\u00a0And we know", verses: [{ chapter: 8, verse: 28, text: "And we know" }], citation: CITATION, identifiedBy: "citation", pages: { read: 1, total: 1 }, tidied: true });
     expect(steps).toEqual(["open", "tab", "read", `close ${TABS} minimized`]);
   });
   it("returns the owner's own tab to where it was", async () => {
@@ -109,8 +130,10 @@ describe("reading a book", () => {
   it.each([
     ["another place", { place: "Romans 8:1" }, "wrong_place"],
     ["a notebook of the owner's", { place: "", confirmed: false }, "wrong_place"],
-    ["another book at the same place, although the right one opened too", { confirmed: true, lines: ["28 And we know", "The Second Test Bible. (2020). Press.\nExported from Logos Bible Study, today."] }, "wrong_book"],
-    ["a text without a citation", { lines: ["28 And we know, says The Test Bible"] }, "wrong_book"],
+    ["another book at the same place, although the right one opened too", { confirmed: true, sheets: [sheet(VERSE, "The Second Test Bible. (2020). Press.")] }, "wrong_book"],
+    ["a page without a citation", { sheets: [{ ...PAGE, pieces: PAGE.pieces.slice(0, 1) }] }, "not_read"],
+    ["pages of two books", { sheets: [PAGE, sheet(VERSE, "The Second Test Bible. (2020). Press.")] }, "not_read"],
+    ["another verse than Logos names", { sheets: [sheet([[["29 ", 9], ["For whom", 12]]], CITATION)] }, "wrong_text"],
     ["no text", { answers: { read: [{ outcome: "not_done", detail: "Logos shows no text to export for this place" }] } }, "not_read"],
   ])("returns nothing from %s, and still tidies up", async (_what, change, expected) => {
     const { reader, steps } = fakeLogos(change);
@@ -127,8 +150,12 @@ describe("reading a book", () => {
     await expect(reader.read("LLS:TEST", PASSAGE)).rejects.toThrow("opened at “Romans 8:1”");
   });
   it("never repeats what another panel showed", async () => {
-    const { reader } = fakeLogos({ place: "My private title", confirmed: false, lines: ["private"] });
+    const { reader } = fakeLogos({ place: "My private title", confirmed: false, sheets: [sheet([[["private", 12]]], "private")] });
     await expect(reader.read("LLS:TEST", PASSAGE)).rejects.toThrow(/^(?!.*private).*$/);
+  });
+  it.each([[true, "read"], [false, "wrong_book"]])("believes a book that cites itself by another title only when the history has it too (%s)", async (confirmed, expected) => {
+    const { reader } = fakeLogos({ place: "Covenant", confirmed, sheets: [sheet([[["An agreement.", 12]]], "Smith, A. B. (1900). In Illustrated Work. Press.")] });
+    expect(await code(() => reader.read("LLS:DICT", { kind: "headword", headword: "covenant" }))).toBe(expected);
   });
   it("touches nothing for a book that is not in the library", async () => {
     const { reader, steps } = fakeLogos();
