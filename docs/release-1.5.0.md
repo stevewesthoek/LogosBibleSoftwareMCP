@@ -10,6 +10,12 @@ Search snippets are approximate. Filters apply to the portion of the search resu
 
 See the [acceptance checklist](acceptance-1.5.0.md) for qualification. The following procedure applies to the Office Mac after installation approval.
 
+## Office Business production
+
+The current Office deployment uses the unified 1.5.0 npm archive documented in the [qualification receipt](qualification-1.5.0.md#office-business-production-handoff). In a fresh Business chat with only Logos Notes enabled, run passage context, a personal study search and a cited KJV book read. Verify the three tool calls, citation and edition. Keep Logos behind another app during the read and leave the returned Logos link unclicked. Report any foreground change or window-restoration warning. The separate read-only connector can stay disabled after this check. Do not remove its server until any other consumers have been checked.
+
+For a later approved Office package swap, follow the preflight and endpoint refresh below. Retain the current unified package as the rollback for a subsequent candidate. For recovery to the pre-unification 1.5.0 package, use its separately qualified archive. Recovery to 1.4.0 uses the steps below. Preserve the existing journal, settings and credentials.
+
 ## Install after approval
 
 1. Use Node 24, 25 or 26 and the existing npm prefix `/opt/homebrew`. Verify the SHA-256 of both the approved `logos-mcp-server-1.5.0.tgz` and the preserved `logos-mcp-server-1.4.0.tgz` against the qualification receipt. Confirm the installed version is 1.4.0. Pause new client requests and wait for active reads to finish. Call `get_change_request` with `waitSeconds: 0` on the existing Notes connection to check the latest request and use `logos-notes status` to check for unresolved work. Finish or resolve any outstanding request before proceeding.

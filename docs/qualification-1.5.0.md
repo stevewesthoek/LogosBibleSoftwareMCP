@@ -4,6 +4,14 @@
 
 Claude Code had advanced from `4711452` to `2a6dbb2` in a scratch clone. Its last commit shortened the Notes instructions. The requested worktree incorporated the commits by fast-forward, preserving their history. A background recheck passed 371 targeted tests at `2a6dbb2`. The [acceptance checklist](acceptance-1.5.0.md) retains the prior Phase 4 results.
 
+## Office Business production handoff
+
+The installed unified 1.5.0 build corresponds to `e6e4c526332cf11dac8a839b1ded7ebb7132f943`. A clean rebuild matched the installed JavaScript and declarations byte for byte. The deployed npm archive is in `unified-business/` in the local release evidence directory. Its SHA-256 is `614aee22d50a8fe5d4ebb7781f79c37d4628ce5c9af04d780befdf0a1d384595`.
+
+The unified source passed 998 tests. The authenticated endpoint advertised 23 tools. In the owner-run Business check, Logos Notes successfully ran `get_study_context`, `search_personal_studies` and `read_library`. The owner observed no foreground change during the final retry. The native monitor expired before the read, so this retry provides owner observation. No writes were exercised in Business, and Claude was skipped. Existing note-write approval remains required.
+
+The earlier Business focus issue remains intermittent and its cause is unconfirmed. The experimental focus patch was rolled back and is outside this production build. Logos can report that it could not verify the previous tab position or window state. The older Business read-only connector can remain disabled. Retain the unified archive and the qualified pre-unification 1.5.0 and 1.4.0 rollback archives. See the [production procedure](release-1.5.0.md#office-business-production).
+
 ## Review findings and disposition
 
 | Reviewed revision | Findings and disposition |
