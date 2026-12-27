@@ -125,6 +125,17 @@ describe("places in books", () => {
     expect(mayBeBook("Jones, C. (1900). In Illustrated Dictionary. Press.", library[0], "Smith, A. B.", library)).toBe(false);
     expect(mayBeBook("Smith, A. B. (1900). Another work. Press.", library[0], "Smith, A. B.", library)).toBe(false);
   });
+  it("does not mistake an author's given name for the title of another book they wrote", async () => {
+    const citation = "Grace Fisher, Mercy (Portland: Harbor Press, 2020), 12.";
+    const { reader } = fakeLogos({ confirmed: false, sheets: [sheet([[[ "Fixture text.", 12 ]]], citation)] });
+    const { deps } = reader as unknown as { deps: ReaderDeps };
+    deps.library = () => new Map([
+      ["LLS:GRACE", { title: "Grace", authors: "Fisher, Grace", type: "text.monograph.commentary" }],
+      ["LLS:MERCY", { title: "Mercy", authors: "Fisher, Grace", type: "text.monograph.commentary" }],
+    ]);
+    expect(await code(() => reader.read("LLS:GRACE", PASSAGE))).toBe("wrong_book");
+    expect(await code(() => reader.read("LLS:MERCY", PASSAGE))).toBe("read");
+  });
 });
 
 describe("reading a book", () => {

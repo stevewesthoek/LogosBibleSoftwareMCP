@@ -178,16 +178,13 @@ case "results", "choose":
       return abs(box[1] + box[3] / 2 - from) < 8 && heading.hasPrefix(plain(text))
     }) else { fail("the list of results has changed") }
     let before = places(closeButtons()), spot = CGPoint(x: list.minX + 40, y: list.minY + from)
-    // The first click can be spent on waking the list.
-    for _ in 0..<2 {
-      requireCurrentCall()
-      guard let window = windowAt(spot) else { break }
-      send(.mouseMoved, spot, to: window); pause(0.1)
-      requireCurrentCall()
-      send(.leftMouseDown, spot, to: window); pause(0.03)
-      send(.leftMouseUp, spot, to: window)
-      if wait(2.5, { closeButtons().count > before.count ? true : nil }) != nil { break }
-    }
+    // A click can reuse a tab, so a change in tab count cannot justify another click.
+    requireCurrentCall()
+    guard let window = windowAt(spot) else { fail("the search result is outside the visible Logos window") }
+    send(.mouseMoved, spot, to: window); pause(0.1)
+    requireCurrentCall()
+    send(.leftMouseDown, spot, to: window); pause(0.03)
+    send(.leftMouseUp, spot, to: window)
     answer(["outcome": "done", "detail": "", "tabs": before.joined(separator: ";")])
   }
   // An absent or unreadable scrollbar is not evidence that the whole list fits.

@@ -240,6 +240,15 @@ describe("history confirmation for guides, Factbook entries and searches", () =>
     expect(r.status === "confirmed" && r.visit.id).toBe("s3");
     expect(await studyData.waitForHistoryVisit(books, beforeBooksSearch, FAST)).toEqual({ status: "unconfirmed" });
   });
+
+  it("only corroborates a library phrase search with the exact query", async () => {
+    const target: HistoryTarget = { kind: "search", query: '"living water"', searchKind: "BooksSearch", exactQuery: true };
+    const before = studyData.snapshotHistory(target);
+    addRow(historyPath, "phrase-same-kind", "Search", "", "Search|QueryText=living%20water|SearchKindName=BooksSearch");
+    expect(await studyData.waitForHistoryVisit(target, before, FAST)).toEqual({ status: "unconfirmed" });
+    addRow(historyPath, "phrase-exact", "Search", "", "Search|QueryText=%22living%20water%22|SearchKindName=BooksSearch");
+    expect(await studyData.waitForHistoryVisit(target, before, FAST)).toMatchObject({ status: "confirmed", visit: { id: "phrase-exact" } });
+  });
 });
 
 describe("history confirmation without history.db", () => {

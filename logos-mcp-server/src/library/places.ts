@@ -172,9 +172,14 @@ export function citesOther(citation: string, book: Named, library: Named[]): boo
   };
   if (library.some(volume)) return true;
   const bibliographic = new Set(words(citation.replace(/\([^)]*\)/g, " ")));
-  if (!byOwn && library.some(({ title, authors }) =>
-    [...titleWords(title)].every((word) => bibliographic.has(word)) &&
-    surnames(authors).some((name) => !own.includes(name) && bibliographic.has(name)))) return true;
+  const authorWords = new Set(words(book.authors));
+  const titleCouldBeAuthor = [...wanted].every((word) => authorWords.has(word));
+  if ((!byOwn || titleCouldBeAuthor) && library.some(({ title, authors }) => {
+    const rival = [...titleWords(title)];
+    return rival.some((word) => !wanted.has(word) && !authorWords.has(word)) &&
+      rival.every((word) => bibliographic.has(word)) &&
+      surnames(authors).some((name) => bibliographic.has(name));
+  })) return true;
   if (!own.length || byOwn) return false;
   if (alike.some((other) => surnames(other.authors).some((name) => cited.has(name)))) return true;
   return alike.length ? null : false;

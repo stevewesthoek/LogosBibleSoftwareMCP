@@ -545,7 +545,7 @@ function verseIn(place?: BookPlace): { chapter: number; verse: number } | null {
   const { chapter, verse = 1 } = parseShown(place.reference);
   return { chapter, verse };
 }
-const searchTarget = (query: string): HistoryTarget => ({ kind: "search", query, searchKind: SEARCH_HISTORY_KIND.books });
+const searchTarget = (query: string): HistoryTarget => ({ kind: "search", query, searchKind: SEARCH_HISTORY_KIND.books, exactQuery: true });
 function plainQuery(query: string): string {
   const wanted = query.replace(/\s+/g, " ").trim();
   if (!wanted || wanted.length > 200) throw new Stop("bad_query", "A search needs between 1 and 200 characters.");

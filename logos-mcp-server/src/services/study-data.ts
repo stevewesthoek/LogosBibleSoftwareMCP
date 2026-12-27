@@ -508,7 +508,7 @@ function matchesIdentity(b: Bookmark, target: HistoryTarget): boolean {
     case "factbook":
       return true;
     case "search":
-      return b.values.get("SearchKindName") === target.searchKind;
+      return b.values.get("SearchKindName") === target.searchKind && (!target.exactQuery || matchesLocation(b, target));
   }
 }
 

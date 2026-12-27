@@ -232,7 +232,7 @@ export type HistoryTarget =
   | { kind: "guide"; guideTitle: string; subject?: GuideTarget; /** Bible Word Study only: the lemma Logos records, e.g. "lemma.lbs.el.πίστις". */ lemma?: string }
   | { kind: "factbook"; kbId: string }
   /** `searchKind` as in the link, e.g. "AllSearch". */
-  | { kind: "search"; query: string; searchKind: string };
+  | { kind: "search"; query: string; searchKind: string; exactQuery?: boolean };
 
 /** Whether Logos's history shows that a link actually opened. */
 export type HistoryConfirmation =
