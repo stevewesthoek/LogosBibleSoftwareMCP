@@ -145,7 +145,7 @@ function headingsLike(words: string, headings: Heading[]): Heading[] {
   const same = headings.filter(({ title }) => inFigures(title) === wanted);
   if (same.length) return same;
   // “9. Title” is chapter 9 too, but “Psalm 9” is not.
-  const numbered = number ? headings.filter(({ title }) => new RegExp(wanted.startsWith("part") ? `^${wanted}(?: |$)` : `^(?:chapter )?${number}(?: |$)`).test(inFigures(title))) : [];
+  const numbered = number ? headings.filter(({ title }) => isAbove(wanted, title)) : [];
   return number ? numbered : headings.filter(({ title }) => ` ${inFigures(title)} `.includes(` ${wanted} `));
 }
 const highest = (headings: Heading[]) => { const top = headings.filter(({ level }) => level === 0); return top.length > 2 ? top : headings; };
@@ -162,8 +162,9 @@ function isAbove(wanted: string, title: string): boolean {
   const own = inFigures(title), asked = inFigures(wanted), number = /^(?:(chapter|part) )?(\d+)(?: |$)(.*)$/;
   if (own === asked || [title.replace(/ *\([^)]*\)$/, ""), shortName(title), title.split(": ")[0]].some((name) => inFigures(name) === asked)) return true;
   const [, kind = "chapter", its, rest] = number.exec(own) ?? [], [, askedKind = "chapter", mine, more] = number.exec(asked) ?? [];
-  // “8:1–30 Assurance” is a passage, and not chapter 8 of the book.
-  return mine !== undefined && !/^\d+:\d/.test(title) && kind === askedKind && its === mine && (!more || rest === more);
+  // Bare numbers can label chapters. A leading number followed by a word can be a book such as 1 Corinthians.
+  const numberedHeading = /^(?:chapter|part) /i.test(title) || /^\d+(?:\.\s+|$)/.test(title);
+  return mine !== undefined && numberedHeading && kind === askedKind && its === mine && (!more || rest === more);
 }
 /** Whether this consecutive path ends at the part's immediate parent. */
 function areAbove(wanted: string[], above: string[]): boolean {

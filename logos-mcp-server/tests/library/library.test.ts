@@ -784,6 +784,14 @@ describe("what the second review found", () => {
     expect(await failure(() => library().read({ resource: "olives", section: "Case for mercy" }))).toMatchObject({ code: "no_section" });
     expect(calls.some((call) => call.includes("against"))).toBe(false);
   });
+  it("does not use numbered biblical book headings as chapter ordinals", async () => {
+    headings = [{ title: "1 Corinthians", level: 0 }, { title: "2 Kings", level: 0 }];
+    list = { total: 0, results: [] };
+    for (const chapter of [1, 2]) {
+      expect(await failure(() => library().read({ resource: "olives", section: `Chapter ${chapter}` }))).toMatchObject({ code: "no_section" });
+    }
+    expect(await failure(() => under(["1 Corinthians"]).read({ ...PART, section: "Chapter 1 > Conclusions" }))).toMatchObject({ code: "no_section" });
+  });
   it("says how many results it leaves out, also of a list that was read to its end", async () => {
     list = { total: 9, results: Array.from({ length: 9 }, (_, i) => result(i + 1, "PLAIN", `Bread ${i}`)) };
     expect(await library().search({ query: "bread" })).toMatchObject({ found: 9, partial: expect.stringContaining("3 more results fit") });
