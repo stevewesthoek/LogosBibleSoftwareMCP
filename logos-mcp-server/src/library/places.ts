@@ -172,11 +172,11 @@ export function citesOther(citation: string, book: Named, library: Named[]): boo
   };
   if (library.some(volume)) return true;
   const [leading, ...rest] = citation.split(",");
-  const leadingWords = words(leading);
+  const leadingWords = new Set<string>(words(leading));
   const namesAuthor = rest.length && [book, ...library].some(({ authors }) => {
     const names = new Set(words(authors));
-    return surnames(authors).some((name) => leadingWords.includes(name)) &&
-      leadingWords.every((word) => names.has(word));
+    return surnames(authors).some((name) => leadingWords.has(name)) &&
+      [...leadingWords].every((word) => names.has(word));
   });
   const bibliographic = new Set(words((namesAuthor ? rest.join(",") : citation).replace(/\([^)]*\)/g, " ")));
   if (library.some(({ title, authors }) => {
