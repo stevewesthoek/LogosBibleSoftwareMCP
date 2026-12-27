@@ -141,6 +141,12 @@ describe("places in books", () => {
       ["LLS:JAMES", { title: "James", authors: "Taylor, John", type: "text.monograph.commentary" }],
     ]);
     expect(await code(() => second.reader.read("LLS:JOHN", PASSAGE))).toBe("wrong_book");
+    const shared = fakeLogos({ confirmed: false, sheets: [sheet([[["Fixture text.", 12]]], "John Smith, James (Portland: Harbor Press, 2020), 12.")] });
+    (shared.reader as unknown as { deps: ReaderDeps }).deps.library = () => new Map([
+      ["LLS:JOHN", { title: "John", authors: "Smith, Mark", type: "text.monograph.commentary" }],
+      ["LLS:JAMES", { title: "James", authors: "Smith, John", type: "text.monograph.commentary" }],
+    ]);
+    expect(await code(() => shared.reader.read("LLS:JOHN", PASSAGE))).toBe("wrong_book");
   });
 });
 
