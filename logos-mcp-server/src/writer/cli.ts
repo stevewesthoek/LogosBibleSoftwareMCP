@@ -2,7 +2,7 @@
 // The owner's command for turning changes on and off and choosing what is
 // allowed. The MCP servers offer none of this.
 import { isLimit, LIMITS, readLibrarySettings, saveLibrarySettings, usedToday } from "../library/limits.js";
-import { acquireLock, Journal, requireOldJournalSettled } from "./journal.js";
+import { acquireLock, Journal, onlyReading, requireOldJournalSettled } from "./journal.js";
 import { findNotesDatabases, NotesDatabase } from "./notes-snapshot.js";
 import { PERMISSIONS, type Permission } from "./operations.js";
 import { endpointPlaces, removeEndpoint, startEndpoint, writeEndpoint } from "./endpoint.js";
@@ -159,6 +159,7 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
     case "review": {
       if (rest.length > 1 || (rest.length === 1 && rest[0] !== "confirm")) return usage();
       const release = await acquireLock(dir);
+      if (!release && await onlyReading(dir)) throw new Stop("busy", "A book is being read in Logos right now. Try again in a moment.");
       if (!release) throw new Stop("busy", "A request is running. Try again when it has finished.");
       try {
         const journal = new Journal(dir);

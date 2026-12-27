@@ -7,7 +7,7 @@ import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readLibrarySettings } from "../../src/library/limits.js";
 import { NotebookReader } from "../../src/services/notebooks.js";
-import { acquireLock } from "../../src/writer/journal.js";
+import { acquireLock, READING_LOCK } from "../../src/writer/journal.js";
 import { runCli, USAGE, type CliDeps } from "../../src/writer/cli.js";
 import { startRemote } from "../../src/writer/remote.js";
 import { grantAccess, revokeAccess, secretPath } from "../../src/writer/remote-access.js";
@@ -27,6 +27,12 @@ async function connect(remote = false): Promise<Client> {
   await Promise.all([server.connect(far), client.connect(near)]);
   return client;
 }
+/** Holds what a read of a book holds, and returns how to let go. */
+async function readingBook(): Promise<() => Promise<void>> {
+  const reading = (await acquireLock(logos.dir, 0, READING_LOCK))!, writer = (await acquireLock(logos.dir))!;
+  return async () => { await writer(); await reading(); };
+}
+
 const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
   const r = await client.callTool({ name, arguments: args });
   return { ...(r.structuredContent as Record<string, any>), isError: r.isError };
@@ -65,6 +71,34 @@ describe("the notes server", () => {
     expect(await call(client, "delete_note", { noteId: id(999) })).toMatchObject({ state: "refused", reason: "note_missing", isError: true });
     const odd = await client.callTool({ name: "apply_note_changes", arguments: { operations: [{ change: "delete_note", noteId: OLD_NOTE, approved: true }] } });
     expect(odd.isError).toBe(true);
+    expect(logos.approvals).toEqual([]);
+  });
+  it("answers within one deadline, also after waiting for a book to be read", async () => {
+    let answer = () => {};
+    const requests = new ChangeRequests({ ...logos.deps(), approve: () => new Promise((done) => (answer = () => done("declined"))) });
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "claude-code", version: "1" });
+    await Promise.all([createNotesServer({ requests, remote: false }).connect(far), client.connect(near)]);
+    const done = await readingBook();
+    const arrived = logos.clock;
+    const reply = call(client, "create_note", { notebook: "Study", text: "x" });
+    await new Promise((r) => setTimeout(r, 300));
+    logos.clock += 20_000;
+    await done();
+    expect(await reply).toMatchObject({ state: "waiting", requestId: expect.any(String) });
+    expect(logos.clock - arrived).toBeLessThanOrEqual(46_000);
+    expect(logos.clock - arrived).toBeGreaterThanOrEqual(45_000);
+    answer();
+    await requests.idle();
+  });
+  it("says that a book is being read, and keeps the other message for another request", async () => {
+    const ask = () => new ChangeRequests({ ...logos.deps(), readingWaitSeconds: 0 }).submit({ operations: [{ change: "delete_note", noteId: OLD_NOTE }], source: "t", remote: false });
+    const done = await readingBook();
+    await expect(ask()).rejects.toThrow(/book is being read.*not asked/);
+    // A read that itself waits for a request under way holds its lock too.
+    logos.journal.append({ id: "5b0e8bb6-6a5c-4f3a-9d3a-0a4f1f0d2c11", state: "running", source: "t", changes: [{ change: "create_note", notebook: "Study" }] });
+    await expect(ask()).rejects.toThrow(/Another request is waiting or running/);
+    await done();
     expect(logos.approvals).toEqual([]);
   });
   it("reports a result only when the next request can be made", async () => {
@@ -227,6 +261,14 @@ describe("the owner's command", () => {
     expect(lines.join("\n")).toContain("New note");
     expect(lines.join("\n")).not.toContain("Private");
     expect(logos.journal.unresolved()?.id).toBe(r.id);
+  });
+  it("says that a book is being read when a review has to wait for it", async () => {
+    const done = await readingBook();
+    await expect(run("review")).rejects.toThrow(/book is being read/);
+    await done();
+    const other = await acquireLock(logos.dir);
+    await expect(run("review")).rejects.toThrow(/A request is running/);
+    await other!();
   });
   it("says so when the first version left something unclear", async () => {
     mkdirSync(logos.dir, { recursive: true });

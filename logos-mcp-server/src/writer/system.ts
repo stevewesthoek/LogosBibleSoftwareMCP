@@ -1,17 +1,20 @@
 import { execFile } from "child_process";
-import type { Readable } from "stream";
+import type { Readable, Writable } from "stream";
 import { askOwner } from "./approval.js";
 import { findNotesDatabases } from "./notes-snapshot.js";
 import type { RunDeps } from "./run.js";
 import { loadSettings } from "./settings.js";
 import { createUi } from "./ui-helper.js";
 
-/** Fires when the client that started this server closes its input or asks it to end. */
-export function whenClosed(input: Readable): AbortSignal {
+/** Fires when this program is asked to end, or the client that started it closes its input or is gone. */
+export function whenClosed(input?: Readable, output?: Writable): AbortSignal {
   const controller = new AbortController();
-  for (const event of ["end", "close", "error"]) input.once(event, () => controller.abort());
+  const close = () => controller.abort();
+  // Heard every time: an error nobody hears ends the program, and each write to a closed pipe is another.
+  for (const event of ["end", "close", "error"]) input?.on(event, close);
+  output?.on("error", close);
   // Without this, Node would end at once, also in the middle of a change.
-  for (const name of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(name, () => controller.abort());
+  for (const name of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(name, close);
   return controller.signal;
 }
 

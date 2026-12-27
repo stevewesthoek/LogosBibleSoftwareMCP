@@ -17,6 +17,11 @@ export class ChangeRequests {
   /** @param stop - Fires when this server is about to end. Its requests stop before their next change. */
   constructor(private readonly deps: RunDeps, private readonly stop?: AbortSignal) {}
 
+  /** The time that `wait` goes by. */
+  now(): number {
+    return this.deps.now();
+  }
+
   preview(request: ChangeRequest): PlannedChange[] {
     return previewChanges(request, this.deps);
   }

@@ -73,10 +73,15 @@ export function createNotesServer({ requests, reader, library, source: fixedSour
       return reply({ state: "error", message: error instanceof Error ? error.message : "The request failed." }, true);
     }
   };
-  const submit = (operations: Operation[]) => guarded(async () => {
-    const id = await requests.submit({ operations, source: source(), remote });
-    return showRequest(await requests.wait(id, WAIT_SECONDS * 1000));
-  });
+  const submit = (operations: Operation[]) => {
+    // One deadline for the whole call. A change may first wait for a book to be read, and a client
+    // that gives up before it has the request's ID may ask for the same changes again.
+    const until = requests.now() + WAIT_SECONDS * 1000;
+    return guarded(async () => {
+      const id = await requests.submit({ operations, source: source(), remote });
+      return showRequest(await requests.wait(id, until - requests.now()));
+    });
+  };
 
   const single = <C extends keyof typeof FIELDS>(change: C, title: string, description: string, annotations = ADDITIVE) =>
     server.registerTool(change, { title, description: `${description} ${HOW}`, inputSchema: FIELDS[change] as z.ZodRawShape, annotations },
