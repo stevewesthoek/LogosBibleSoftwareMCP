@@ -13,7 +13,7 @@ export const LIMITS = {
   day: { least: 10_000, most: 2_000_000, start: 500_000 },
 } as const;
 export type Limit = keyof typeof LIMITS;
-export const isLimit = (name: string): name is Limit => name in LIMITS;
+export const isLimit = (name: string): name is Limit => Object.hasOwn(LIMITS, name);
 
 const number = (name: Limit) => z.number().int().min(LIMITS[name].least).max(LIMITS[name].most).default(LIMITS[name].start);
 const SettingsSchema = z.strictObject({

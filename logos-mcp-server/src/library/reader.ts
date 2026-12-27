@@ -1,4 +1,6 @@
 import { spawn } from "child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
+import { join } from "path";
 import { searchCatalog } from "../services/catalog-reader.js";
 import { buildSearchUrl, SEARCH_HISTORY_KIND } from "../services/logos-urls.js";
 import { snapshotHistory, waitForHistoryVisit } from "../services/study-data.js";
@@ -7,7 +9,7 @@ import { withUiLock } from "../utils/ui-lock.js";
 import { acquireLock, READING_LOCK } from "../writer/journal.js";
 import { buildSwift } from "../writer/swift-build.js";
 import { Stop } from "../writer/types.js";
-import { bookLink, citesBook, coversPlace, isPlace, mayBeBook, parseShown, shownPlace, type BookPlace } from "./places.js";
+import { bookLink, citesBook, comesNext, coversPlace, isPlace, mayBeBook, parseShown, sameTitle, shownPlace, stopsEarly, tellsApart, type BookPlace } from "./places.js";
 import { READER_SOURCE } from "./reader-helper.js";
 import { around, findSnippet, likeness, parseResults, type ResultList, type SearchResult, type SeenLine } from "./results.js";
 import { SEARCH_SOURCE } from "./search-helper.js";
@@ -24,8 +26,8 @@ export interface ReaderDeps {
   helper: Helper;
   /** The helper that reads the list of search results. */
   searcher: Helper;
-  /** Starts watching Logos's history, and resolves to whether the book was opened at a new place. */
-  watch: (target: HistoryTarget) => () => Promise<boolean>;
+  /** Starts watching Logos's history, and resolves to whether the book was opened at a new place, or "there" when Logos was at that place already. Later looks do not wait. */
+  watch: (target: HistoryTarget) => (later?: boolean) => Promise<boolean | "there">;
   /** The books the owner has, by resource ID. */
   library: () => Map<string, LibraryBook>;
   sleep: (ms: number) => Promise<void>;
@@ -56,6 +58,8 @@ export interface ReadText extends PageText {
   under: string[] | null;
   /** Where in the text the place that was asked for starts. */
   from: number;
+  /** The verse where the text stops, when a whole chapter was asked for and it seems to go on. */
+  stopsAt: number | null;
   /** What proves that the text is from this book. */
   identifiedBy: "citation" | "history";
   /** Printed pages: how many were read, and how many the place has. */
@@ -69,6 +73,7 @@ export interface ReadText extends PageText {
 
 /** A heading of a book. Level 0 is the highest. */
 export interface Heading { title: string; level: number }
+export interface Headings { list: Heading[]; /** False when there was no time for all of them. */ complete: boolean }
 
 export interface LibrarySearch extends ResultList {
   query: string;
@@ -86,7 +91,9 @@ export interface ResultText extends ReadText {
 }
 
 /** Where Logos stood before something was opened, and what was opened. */
-interface Left { tabs: string; away: string; mine: string; moved: boolean }
+interface Left { tabs: string; away: string; mine: string; moved: boolean; there: boolean; look: () => Promise<boolean> }
+/** A tab of the reader's that may still be open. */
+interface OpenTab { tabs: string; mine: string; away: string; at: number }
 
 /** Logos adds marks for the direction of the text, which nobody sees. */
 const unmarked = (text: unknown) => String(text ?? "").replace(/[\u200e\u200f\u202a-\u202e]/g, "").trim();
@@ -99,9 +106,14 @@ function contentsOf(read: HelperReply): { section: string; above: string[] | nul
 /** Something that passes: the owner is in Logos, or on another desktop. */
 const isObstacle = (error: unknown) => error instanceof Stop && (error.code === "in_use" || error.code === "other_desktop");
 
-const LOCK_WAIT_SECONDS = 20;
+/** Numbers tell chapters and psalms apart, and are one letter among many. */
+const sameHeading = (a: string, b: string) => likeness(a, b) > 0.6 && (a.match(/\d+/g) ?? []).join() === (b.match(/\d+/g) ?? []).join();
+
+const LOCK_WAIT_SECONDS = 10;
 /** How long the owner may be in Logos before a read gives up. */
-const OWNER_WAIT_MS = 20_000;
+const OWNER_WAIT_MS = 10_000;
+/** After this, a tab at the remembered place is more likely the owner's. */
+const TAB_KNOWN_MS = 600_000;
 const HISTORY_WAIT_MS = 2500;
 /** A book needs a moment after it opens before it answers keys. */
 const SETTLE_MS = 500;
@@ -118,10 +130,8 @@ const BIBLES = new Set(["text.monograph.bible"]);
  * never reads a book it was not asked for, and leaves Logos as it found it.
  */
 export class LibraryReader {
-  /** Whether macOS is ready to recognise text. */
-  private ready = false;
-  /** Tabs that are still open, because the owner came to Logos or went to another desktop first. */
-  private pending: { tabs: string; mine: string }[] = [];
+  /** When macOS is ready to recognise text. */
+  private ready: Promise<unknown> | null = null;
   constructor(private readonly deps: ReaderDeps) {}
 
   /**
@@ -141,16 +151,16 @@ export class LibraryReader {
    *
    * @throws Stop when the list cannot be read, or another book may have opened.
    */
-  headings(resourceId: string): Promise<Heading[]> {
+  headings(resourceId: string): Promise<Headings> {
     const book = this.deps.library().get(resourceId);
     if (!book) throw new Stop("unknown_book", "This book is not in the Logos library.");
     return this.exclusively(async () => {
       const { value } = await this.visit(`logosres:${encodeURIComponent(resourceId)}`, [{ kind: "resource", resourceId }], async (left) => {
         // The list does not name its book. The history does, or else the citation under the text does. A book that was open already has no new line in the history.
-        if (!left.moved && !this.identify(this.assembled(await this.step("read", { scope: "section", pages: "1" }), { bible: false }), book, this.deps.library(), left)) throw new Stop("wrong_book", `The headings that Logos showed are not certainly from “${book.title}”.`);
+        if (!left.moved && !this.identify(this.assembled(await this.step("read", { scope: "section", pages: "1" }), { bible: false }), resourceId, this.deps.library(), left)) throw new Stop("wrong_book", `The headings that Logos showed are not certainly from “${book.title}”.`);
         return this.step("headings");
       });
-      return (value.headings as Heading[]).map(({ title, level }) => ({ title: unmarked(title), level })).filter(({ title }) => title);
+      return { list: (value.headings as Heading[]).map(({ title, level }) => ({ title: unmarked(title), level })).filter(({ title }) => title), complete: value.complete === true };
     });
   }
 
@@ -162,9 +172,9 @@ export class LibraryReader {
    */
   search(query: string, options: { screens?: number } = {}): Promise<LibrarySearch> {
     const wanted = plainQuery(query), screens = Math.max(1, Math.min(options.screens ?? SCREENS, MOST_SCREENS));
-    return this.exclusively(async () => {
+    return this.prepared(async () => {
       const books = new Map([...this.deps.library()].map(([id, { title }]) => [id, title]));
-      return this.prepared(async () => {
+      return this.exclusively(async () => {
         const link = buildSearchUrl(wanted, "books");
         const { value: list, tidied } = await this.visit(link, [searchTarget(wanted)], () => this.list("results", { query: wanted, pages: String(screens) }));
         // Such a search can put text made by AI above the results. Nothing of that may pass for the owner's books.
@@ -191,7 +201,7 @@ export class LibraryReader {
         try {
           const text = await this.read(result.resourceId, place, { pages: options.scope ? MOST_PAGES : SECTION_PAGES, ...options }), at = findSnippet(text.text, result.snippet.text);
           // A page can start in the section before the one that was found.
-          if (options.scope && likeness(text.section, result.heading) <= 0.6) continue;
+          if (options.scope && !sameHeading(text.section, result.heading)) continue;
           if (at !== null) return { ...text, context: around(text.text, at, CONTEXT), matched: true };
           spare ??= text;
         } catch (error) {
@@ -201,8 +211,8 @@ export class LibraryReader {
     }
     // Logos knows exactly where a result is, also when the list does not name the place.
     try {
-      const text = await this.exclusively(() => this.prepared(() => this.follow(wanted, result, options.scope ? MOST_PAGES : SECTION_PAGES))), at = findSnippet(text.text, result.snippet.text);
-      if (at !== null || !spare) return { ...text, context: around(text.text, at ?? 0, CONTEXT), matched: at !== null };
+      const text = await this.prepared(() => this.exclusively(() => this.follow(wanted, result, options.scope ? MOST_PAGES : SECTION_PAGES))), at = findSnippet(text.text, result.snippet.text);
+      return { ...text, context: around(text.text, at ?? 0, CONTEXT), matched: at !== null };
     } catch (error) {
       if (!spare) throw error;
     }
@@ -217,32 +227,32 @@ export class LibraryReader {
     const { value, tidied } = await this.visit(link, [searchTarget(query)], async () => {
       const watches = books.map((resourceId) => this.deps.watch({ kind: "resource", resourceId }));
       const chosen = await this.list("choose", { query, pages: String(screen + 1), from: String(from), to: String(to), line });
-      return this.within({ tabs: String(chosen.tabs), away: "", mine: "", moved: false }, async () => {
-        const arrived = await Promise.all(watches.map((watch) => watch()));
-        return { opened: books.filter((_, i) => arrived[i]), moved: arrived.some(Boolean) };
+      return this.within({ tabs: String(chosen.tabs), away: "", mine: "" }, async (later) => {
+        const arrived = await Promise.all(watches.map((watch) => watch(later)));
+        return { opened: books.filter((_, i) => arrived[i] === true), ...stateOf(arrived) };
       }, async (left, opened) => ({ left, opened, read: await this.step("read", { scope: "section", contents: "yes", pages: String(pages) }) }));
     });
     const { left, opened, read } = value.value;
     if (opened.length !== 1) throw new Stop("wrong_book", `Logos did not say which book it opened for “${result.title}”.`);
     const book = library.get(opened[0])!, named = result.places.find((place) => place.kind === "bible") ?? result.places[0];
     const found = this.assembled(read, { bible: BIBLES.has(book.type), within: verseIn(named) });
-    const identifiedBy = this.identify(found, book, library, left);
+    const identifiedBy = this.identify(found, opened[0], library, left);
     if (!identifiedBy) throw new Stop("wrong_book", `The text that Logos showed is not certainly from “${book.title}”.`);
-    const [heading] = found.text.split("\n"), shown = String(read.place);
-    // At the heading of a chapter, Logos still names the verse before it. The list names the place of the result, if this is its text.
-    const at = named && findSnippet(found.text, result.snippet.text) !== null && !result.places.some((other) => isPlace(shown, other)) ? named : null, goal = at ?? shownPlace(shown);
+    const [heading] = found.text.split("\n"), shown = String(read.place), given = shownPlace(shown);
+    // At the heading of a chapter, Logos still names what is before it. The list names the place of the result, but its numbers are only recognised, so they count for nothing else.
+    const at = given && findSnippet(found.text, result.snippet.text) !== null ? result.places.find((place) => comesNext(given, place)) ?? null : null, goal = at ?? given;
     const place = at ? (at.kind === "bible" ? at.reference : at.kind === "page" ? `Page ${at.page}` : at.headword) : shown || (likeness(heading, result.heading) > 0.6 ? heading : "");
-    return { kind: "source_text", resourceId: opened[0], title: book.title, place, wider: false, ...contentsOf(read), from: 0, ...found, citation: found.citation || book.title, identifiedBy, pages: { read: (read.sheets as Sheet[]).length, total: Number(read.pages) }, link: goal ? bookLink(opened[0], goal) : `logosres:${encodeURIComponent(opened[0])}`, linkOpens: goal ? "place" : "book", tidied: tidied && value.tidied };
+    return { kind: "source_text", resourceId: opened[0], title: book.title, place, wider: false, ...contentsOf(read), from: 0, stopsAt: null, ...found, citation: found.citation || book.title, identifiedBy, pages: { read: (read.sheets as Sheet[]).length, total: Number(read.pages) }, link: goal ? bookLink(opened[0], goal) : `logosres:${encodeURIComponent(opened[0])}`, linkOpens: goal ? "place" : "book", tidied: tidied && value.tidied };
   }
 
   /** One thing at a time, and never during a change to notes. */
-  private exclusively<T>(work: () => Promise<T>): Promise<T> {
+  private exclusively<T>(work: () => Promise<T>, wait = LOCK_WAIT_SECONDS): Promise<T> {
     return withUiLock(async () => {
       // This one first, so that a change to notes knows it has seconds to wait and not minutes.
-      const reading = await acquireLock(this.deps.dir, LOCK_WAIT_SECONDS, READING_LOCK);
+      const reading = await acquireLock(this.deps.dir, wait, READING_LOCK);
       if (!reading) throw new Stop("busy", "Another book is being read. Try again in a moment.");
       try {
-        const release = await acquireLock(this.deps.dir, LOCK_WAIT_SECONDS);
+        const release = await acquireLock(this.deps.dir, wait);
         if (!release) throw new Stop("busy", "A change to Logos notes is waiting or running. Try again when it has finished.");
         try {
           return await work();
@@ -257,8 +267,13 @@ export class LibraryReader {
 
   /** Lets macOS get ready to recognise text, which can take long once, before anything is open in Logos. */
   private async prepared<T>(work: () => Promise<T>): Promise<T> {
-    if (!this.ready) await this.list("prepare");
-    this.ready = true;
+    this.ready ??= this.list("prepare");
+    try {
+      await this.ready;
+    } catch (error) {
+      this.ready = null;
+      throw error;
+    }
     return work();
   }
 
@@ -268,23 +283,26 @@ export class LibraryReader {
       // A tab that was left open would otherwise be taken for one of the owner's.
       const settled = await this.closeLeftover();
       const arrived = targets.map((target) => this.deps.watch(target));
-      return { arrived, settled, ...(await this.step("open", { link })) } as { arrived: (() => Promise<boolean>)[]; settled: boolean } & HelperReply;
+      return { arrived, settled, ...(await this.step("open", { link })) } as { arrived: ((later?: boolean) => Promise<boolean | "there">)[]; settled: boolean } & HelperReply;
     });
-    const { value, tidied } = await this.within({ tabs: String(tabs), away: String(away), mine: "", moved: false }, async () => ({ opened: null, moved: (await Promise.all(arrived.map((watch) => watch()))).some(Boolean) }), work);
+    const { value, tidied } = await this.within({ tabs: String(tabs), away: String(away), mine: "" }, async (later) => ({ opened: null, ...stateOf(await Promise.all(arrived.map((watch) => watch(later)))) }), work);
     return { value, tidied: tidied && settled };
   }
 
   /** Works in a tab that was just opened, and puts Logos back afterwards, whatever happened. */
-  private async within<T, O>(left: Left, arrived: () => Promise<{ opened: O; moved: boolean }>, work: (left: Left, opened: O) => Promise<T>): Promise<{ value: T; tidied: boolean }> {
+  private async within<T, O>(start: Pick<Left, "tabs" | "away" | "mine">, arrived: (later?: boolean) => Promise<{ opened: O; moved: boolean; there: boolean }>, work: (left: Left, opened: O) => Promise<T>): Promise<{ value: T; tidied: boolean }> {
     let tidied = false, interrupted = false;
+    const left: Left = { ...start, moved: false, there: false, look: async () => (await arrived(true)).moved };
     const value = await (async () => {
       try {
-        const { opened, moved } = await arrived();
-        left.moved = moved;
+        const { opened, moved, there } = await arrived();
+        Object.assign(left, { moved, there });
         await this.deps.sleep(SETTLE_MS);
         const tab = await this.step("tab", { tabs: left.tabs });
         // A new tab while the owner is there may be theirs, unless the history says that the book opened.
         if (left.moved || !tab.ownerThere) left.mine = String(tab.mine);
+        // On disk, so that it is also closed when this program is ended before it can do so.
+        if (left.mine) this.remember([{ tabs: left.tabs, mine: left.mine, away: left.away, at: this.deps.now() }]);
         return await work(left, opened);
       } catch (error) {
         interrupted = isObstacle(error);
@@ -300,7 +318,7 @@ export class LibraryReader {
     const { title, type } = book, target: HistoryTarget = { kind: "resource", resourceId, ...(place.kind === "bible" ? { reference: place.reference } : {}) };
     const { value: { left, read, start }, tidied } = await this.visit(link, [target], async (left) => {
       const pages = String(Math.min(options.pages ?? MOST_PAGES, MOST_PAGES)), scope = options.scope ?? "place";
-      const read = await this.step("read", { scope, pages, ...(scope === "section" || place.kind === "headword" ? { contents: "yes" } : {}) });
+      const read = await this.step("read", { scope, pages, ...(scope === "section" || !BIBLES.has(type) ? { contents: "yes" } : {}) });
       // Where a book treats verses together, its text at that place can end before it comes to the verse that was asked for. The section goes on.
       if (scope === "section" || !(!BIBLES.has(type) && coversPlace(String(read.place), place))) return { left, read, start: null };
       return { left, read: await this.step("read", { scope: "section", contents: "yes", pages }), start: read };
@@ -308,14 +326,16 @@ export class LibraryReader {
     const shown = String(read.place), sheets = read.sheets as Sheet[], total = Number(read.pages), whole = options.scope === "section" || start !== null;
     const range = place.kind === "bible" && isPlace(shown, place) ? parseShown(shown) : null;
     const found = this.assembled(read, { bible: BIBLES.has(type), known: place.kind === "headword" ? shown : "", ...(range && !whole ? { chapter: range.chapter, verse: range.verse } : { within: verseIn(place) }) });
-    const identifiedBy = this.identify(found, book, this.deps.library(), left);
+    const identifiedBy = this.identify(found, resourceId, this.deps.library(), left);
     const wider = !BIBLES.has(type) && coversPlace(shown, place);
     if (!wider && !isPlace(shown, place)) throw new Stop("wrong_place", identifiedBy && shown ? `“${title}” opened at “${shown}”, which is not the place that was asked for.` : `Logos did not open “${title}” at this place.`);
     if (!identifiedBy) throw new Stop("wrong_book", `The text that Logos showed is not certainly from “${title}”.`);
     if (range && !whole) checkVerses(found, range, sheets.length < total);
-    const { section, above, under } = contentsOf(read), own = whole || likeness(section, shown) > 0.9;
+    const { section, above, under } = contentsOf(read), own = whole || (place.kind !== "headword" && !BIBLES.has(type)) || likeness(section, shown) > 0.9;
+    // A verse has no parts, and neither has an entry that the list leaves out. An entry that is in the list, but not ticked, can have some.
+    const parts = own ? under : BIBLES.has(type) || (under && !under.some((title) => likeness(title, shown) > 0.9)) ? [] : null;
     const from = start ? Math.max(0, found.text.indexOf(this.assembled(start, { bible: false }).text.slice(0, 60))) : 0;
-    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: own ? under : null, from, ...found, citation: found.citation || title, identifiedBy, pages: { read: sheets.length, total }, link, linkOpens: "place", tidied };
+    return { kind: "source_text", resourceId, title, place: shown, wider, section: own ? section : "", above: own ? above : null, under: parts, from, stopsAt: stopsEarly(shown, place), ...found, citation: found.citation || title, identifiedBy, pages: { read: sheets.length, total }, link, linkOpens: "place", tidied };
   }
 
   private assembled(read: HelperReply, options: Parameters<typeof assemble>[1]): PageText {
@@ -330,10 +350,15 @@ export class LibraryReader {
    * What proves that a text is from a book. The history says that the book opened, and not that this text came from it. The citation does.
    * Some books cite themselves by another title, or not at all. Then the history has to say that it is this one, in a tab of the reader's own.
    */
-  private identify(found: PageText, { title, authors }: LibraryBook, library: Map<string, LibraryBook>, left: Left): ReadText["identifiedBy"] | null {
-    const titles = [...library.values()].map((other) => other.title);
-    if (citesBook(found.citation, title, titles)) return "citation";
-    return left.moved && left.mine !== "" && mayBeBook(found.citation, title, authors, titles) ? "history" : null;
+  private identify(found: PageText, resourceId: string, library: Map<string, LibraryBook>, left: Left): ReadText["identifiedBy"] | null {
+    const { title, authors } = library.get(resourceId)!, titles = [...library.values()].map((other) => other.title), opened = left.moved && left.mine !== "";
+    if (citesBook(found.citation, title, titles)) {
+      // Of books with the same title, the citation has to name the author or edition, or the history has to say which one opened.
+      const rivals = [...library].filter(([id, other]) => id !== resourceId && sameTitle(other.title, title)).map(([, other]) => other);
+      const sure = !rivals.length || tellsApart(found.citation, { title, authors }, rivals);
+      return sure ? "citation" : sure === null && opened ? "history" : null;
+    }
+    return opened && mayBeBook(found.citation, title, authors, titles) ? "history" : null;
   }
 
   /** Never throws: a text that was read is good, also when Logos could not be tidied. */
@@ -341,10 +366,15 @@ export class LibraryReader {
     let complete = true;
     for (const work of [
       async () => {
-        // The owner's own tab goes back to where it was. A new one is closed.
-        if (left.moved && !left.mine && Number((await this.step("tab", { tabs: left.tabs })).added) === 0) await this.step("back");
+        if (left.mine || Number((await this.step("tab", { tabs: left.tabs })).added) !== 0) return;
+        // The owner's own tab goes back to where it was. Logos can be late to say that it went to another place.
+        if (left.moved || (!left.there && (await left.look()))) await this.step("back");
+        else if (!left.there) complete = false;
       },
-      async () => void (await this.step("close", { tabs: left.tabs, away: left.away })),
+      async () => {
+        await this.step("close", { tabs: left.tabs, away: left.away });
+        this.remember([]);
+      },
     ]) {
       try {
         await work();
@@ -359,24 +389,49 @@ export class LibraryReader {
 
   /** The owner may have changed anything now, so from here on only the reader's own tab is closed. */
   private async leave(left: { tabs: string; mine: string }): Promise<false> {
-    if (left.mine) this.pending.push({ tabs: left.tabs, mine: left.mine });
+    if (left.mine) this.remember([{ tabs: left.tabs, mine: left.mine, away: "", at: this.deps.now() }]);
     await this.patiently(() => this.closeLeftover()).catch(() => {});
     return false;
   }
 
-  /** @returns Whether Logos is without a tab of the reader's. */
-  private async closeLeftover(): Promise<boolean> {
+  /** Closes what a reader that was ended halfway has left open. */
+  tidy(): Promise<boolean> {
+    return this.exclusively(() => this.closeLeftover(true), 60);
+  }
+
+  /** @returns Whether Logos is without a tab of a reader's. Only the holder of the lock has one open, so any other is left over. */
+  private async closeLeftover(soon = false): Promise<boolean> {
+    const open = this.remembered();
+    if (!open.length) return true;
     let complete = true;
-    // The one that was opened last comes first in the list.
-    for (; this.pending.length; this.pending.shift()) {
+    for (const { tabs, mine, away, at } of open) {
       try {
-        await this.step("close", { ...this.pending[0], away: "" });
+        if (this.deps.now() - at < TAB_KNOWN_MS) await this.step("close", { tabs, mine, away: soon ? away : "" });
+        else complete = false;
       } catch (error) {
         if (isObstacle(error)) throw error;
-        complete = false;
+        // Tried again until it is too long ago.
+        return false;
       }
     }
+    this.remember([]);
     return complete;
+  }
+
+  private get openTabs(): string {
+    return join(this.deps.dir, "library-tab.json");
+  }
+  /** Only where its button is, never which book. */
+  private remember(open: OpenTab[]): void {
+    mkdirSync(this.deps.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(this.openTabs, JSON.stringify(open) + "\n", { mode: 0o600 });
+  }
+  private remembered(): OpenTab[] {
+    try {
+      return (JSON.parse(readFileSync(this.openTabs, "utf8")) as OpenTab[]).filter(({ tabs, mine, at }) => typeof tabs === "string" && typeof mine === "string" && mine !== "" && typeof at === "number");
+    } catch {
+      return [];
+    }
   }
 
   private list(command: string, request: Record<string, string> = {}): Promise<HelperReply> {
@@ -406,6 +461,8 @@ export class LibraryReader {
     }
   }
 }
+
+const stateOf = (arrived: (boolean | "there")[]) => ({ moved: arrived.includes(true), there: arrived.includes("there") });
 
 /** The first verse of a place, when it has one. */
 function verseIn(place?: BookPlace): { chapter: number; verse: number } | null {
@@ -470,7 +527,10 @@ export function createReader(dir: string): LibraryReader {
     searcher: createHelper(undefined, "search"),
     watch: (target) => {
       const before = snapshotHistory(target);
-      return async () => (await waitForHistoryVisit(target, before, { timeoutMs: before?.alreadyShowing ? 800 : HISTORY_WAIT_MS, intervalMs: 100 })).status === "confirmed";
+      return async (later) => {
+        const { status } = await waitForHistoryVisit(target, before, { timeoutMs: later ? 0 : before?.alreadyShowing ? 800 : HISTORY_WAIT_MS, intervalMs: 100 });
+        return status === "already_open" ? "there" : status === "confirmed";
+      };
     },
     library: () => new Map(searchCatalog({ licensedOnly: true, limit: 100_000 }).map((book) => [book.resourceId, { title: book.title, type: book.type, authors: book.authors ?? "" }])),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

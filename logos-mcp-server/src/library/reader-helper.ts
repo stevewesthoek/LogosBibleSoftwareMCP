@@ -15,6 +15,8 @@ func closeButtons() -> [AXUIElement] {
   }
   return found
 }
+/** Without the server that asked for it, nobody is there for the answer. What this program opened is closed, and Logos is free. */
+Thread.detachNewThread { while true { if getppid() == 1 { cleanUp(); exit(1) }; Thread.sleep(forTimeInterval: 0.3) } }
 let printTitle = "Print/Export"
 func printWindow() -> AXUIElement? { windows().first { string($0, "AXTitle") == printTitle } }
 func closePrint(_ window: AXUIElement) {
@@ -324,10 +326,11 @@ case "read":
 case "headings":
   let window = openExport()
   let until = Date().addingTimeInterval(12)
+  var complete = true
   guard wait(6, { sections(window).isEmpty ? nil : true }) != nil else { fail("Logos lists no headings for this book") }
   // From the last one up, so that the rows that open do not move those that are still to do.
   for row in sections(window).filter({ level($0) == 0 }).reversed() {
-    if Date() > until { break }
+    if Date() > until { complete = false; break }
     guard let triangle = inside(row, "AXDisclosureTriangle"), attribute(triangle, "AXValue") as? Int != 1 else { continue }
     requireFront()
     if pressed(triangle) { pause(0.05) }
@@ -335,11 +338,11 @@ case "headings":
   pause(0.2)
   var headings: [[String: Any]] = []
   for row in sections(window) where level(row) < 2 {
-    if Date() > until { break }
+    if Date() > until { complete = false; break }
     headings.append(["title": title(row), "level": level(row)])
   }
   closeExport(window)
-  answer(["outcome": "done", "detail": "", "headings": headings])
+  answer(["outcome": "done", "detail": "", "headings": headings, "complete": complete])
 
 // Leaves Logos as it was: without the tab that was opened, and out of sight if it was.
 case "close":
@@ -347,6 +350,8 @@ case "close":
   let before = value("tabs").split(separator: ";").map(String.init), away = value("away"), mine = input["mine"] ?? ""
   if mine.isEmpty, let window = printWindow() { closePrint(window); pause(0.25) }
   let tabs = closeButtons()
+  // Another tab at that place is told by the others: those have to be where they were.
+  if !mine.isEmpty && Set(places(tabs)).subtracting([mine]) != Set(before) { fail("the tabs have changed") }
   // Once the owner has been in Logos, only the tab at exactly the remembered place is closed. Until then, it is the one that was not there before.
   let added = zip(tabs, places(tabs)).filter { mine.isEmpty ? !before.contains($0.1) : $0.1 == mine }.map { $0.0 }
   if mine.isEmpty ? tabs.count > before.count : !added.isEmpty {

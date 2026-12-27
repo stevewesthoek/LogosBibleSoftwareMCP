@@ -1,4 +1,5 @@
 import { parseReference, toLogosUrlRef } from "../services/reference-parser.js";
+import { lastVerse } from "./chapters.js";
 
 /** A place in a book, in the way the book is indexed. */
 export type BookPlace =
@@ -74,6 +75,29 @@ export function coversPlace(shown: string, wanted: BookPlace): boolean {
   }
 }
 
+/** The verse where Logos stops, when a whole chapter was asked for and it goes on after that. */
+export function stopsEarly(shown: string, wanted: BookPlace): number | null {
+  if (wanted.kind !== "bible") return null;
+  try {
+    const a = parseShown(shown), b = parseReference(wanted.reference), chapter = a.endChapter ?? a.chapter, last = lastVerse(a.book, chapter), end = a.endVerse ?? a.verse;
+    return b.verse === undefined && chapter === (b.endChapter ?? b.chapter) && end !== undefined && last !== null && end < last ? end : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a place comes directly after another. At the heading of a chapter, Logos still names the verse or page before it. */
+export function comesNext(shown: BookPlace, next: BookPlace): boolean {
+  if (shown.kind === "page" && next.kind === "page") return Number(next.page) === Number(shown.page) + 1;
+  if (shown.kind !== "bible" || next.kind !== "bible") return false;
+  try {
+    const a = parseShown(shown.reference), b = parseShown(next.reference), chapter = a.endChapter ?? a.chapter, end = a.endVerse ?? a.verse;
+    return a.book === b.book && end !== undefined && (b.chapter === chapter ? b.verse === end + 1 : b.chapter === chapter + 1 && (b.verse ?? 1) === 1 && end >= (lastVerse(a.book, chapter) ?? 0));
+  } catch {
+    return false;
+  }
+}
+
 /** Words that Logos adds to a title, or leaves out, without meaning another book. */
 const LOOSE = new Set(["the", "a", "an", "and", "of", "on", "to", "in", "holy", "bible"]);
 const words = (text: string) => text.normalize("NFKC").toLowerCase().replace(/['’]/g, "").match(/\p{L}+|\p{N}+/gu) ?? [];
@@ -105,13 +129,33 @@ export function citesBook(citation: string, title: string, library: Iterable<str
   return true;
 }
 
+/** Whether two titles are the same but for what stands in brackets, such as the year of an edition. */
+export function sameTitle(a: string, b: string): boolean {
+  const one = titleWords(a), other = titleWords(b);
+  return one.size === other.size && [...one].every((word) => other.has(word));
+}
+const surnames = (authors: string) => authors.split(/[\t;]/).flatMap((author) => words(author.split(",")[0]).slice(-1));
+
+interface Named { title: string; authors: string }
+/** Of books with the same title, whether a citation is of this one: by its author or edition. Null when it does not say. */
+export function tellsApart(citation: string, book: Named, rivals: Named[]): boolean | null {
+  const cited = new Set(words(citation)), telling = ({ title, authors }: Named) => new Set([...words(title), ...surnames(authors)]), own = telling(book);
+  let sure = true;
+  for (const rival of rivals) {
+    const its = telling(rival), only = (a: Set<string>, b: Set<string>) => [...a].some((word) => !b.has(word) && cited.has(word));
+    if (only(its, own)) return false;
+    sure &&= only(own, its);
+  }
+  return sure || null;
+}
+
 /**
  * Whether a citation leaves room for this book although it does not name its
  * title: it names an author of the book, or nothing at all, and no other book.
  */
 export function mayBeBook(citation: string, title: string, authors: string, library: Iterable<string>): boolean {
   const cited = new Set(words(citation));
-  const byAuthor = authors.split(/[\t;]/).some((author) => { const [name] = words(author.split(",")[0]).slice(-1); return name && cited.has(name); });
+  const byAuthor = surnames(authors).some((name) => cited.has(name));
   if (cited.size && !byAuthor) return false;
   return ![...library].some((other) => other !== title && [...titleWords(other)].every((word) => cited.has(word)));
 }
