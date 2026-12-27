@@ -36,8 +36,8 @@ interface Line { letters: Letter[]; x: number; y: number; right: number; height:
 
 const EXPORTED = "Exported from Logos";
 /** Fonts join letters such as ff and fi into one sign. The book has the letters. */
-const JOINED: Record<string, string> = { "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl", "\ufb06": "st" };
-const apart = (text: string) => text.replace(/[\ufb00-\ufb04\ufb06]/g, (c) => JOINED[c]);
+const JOINED: Record<string, string> = { "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl", "\ufb06": "st", "\ufb20": "\u05e2" };
+const apart = (text: string) => text.replace(/[\ufb00-\ufb04\ufb06\ufb20]/g, (c) => JOINED[c]);
 const say = (letters: Letter[]) => letters.map((l) => l.c).join("");
 const bold = (l: Letter) => /bold|black|heavy/i.test(l.font);
 
@@ -221,8 +221,19 @@ function runsOn(row: Line, next: Line, edge: number, longest: number): boolean {
 const SUPER: Record<string, string> = Object.fromEntries([..."0123456789"].map((c, i) => [c, "⁰¹²³⁴⁵⁶⁷⁸⁹"[i]]));
 const small = (l: Letter, size: number) => l.size > 0 && l.size <= size * 0.78;
 
+export interface AssembleOptions {
+  bible: boolean;
+  /** The headword, when it is known. */
+  known?: string;
+  /** Where the text starts. */
+  chapter?: number;
+  verse?: number;
+  /** For a section or a page of a Bible, which starts at a verse that is not known: a verse that is in it, or null. */
+  within?: { chapter: number; verse: number } | null;
+}
+
 /** @throws When the pages are not an export of Logos, or not of one book. */
-export function assemble(sheets: Sheet[], options: { bible: boolean; known?: string; chapter?: number; verse?: number }): PageText {
+export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
   const uncertain: string[] = [], citations = new Set<string>(), pages: Line[][] = [];
   for (const sheet of sheets) {
     const exported = [...sheet.pieces].reverse().find((piece) => piece.text.includes(EXPORTED));
@@ -281,7 +292,7 @@ export function assemble(sheets: Sheet[], options: { bible: boolean; known?: str
   const clean = (text: string) => apart(text).normalize("NFC").replace(/([\u0370-\u03ff\u1f00-\u1fff])\s+(?=[.,;\u00b7\u0387\u02bc](?:\s|$))/g, "$1").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
 
   const all = join(texts);
-  const verses = options.bible ? splitVerses(all, size, options.chapter ?? 1, options.verse ?? 1) : null;
+  const verses = !options.bible ? null : options.within !== undefined ? splitSection(all, size, options.within) : splitVerses(all, size, options.chapter ?? 1, options.verse ?? 1);
   /** Small raised letters: marks of notes in a Bible, and otherwise part of the text, such as in 𝔓⁴⁶. */
   const plain = (list: Letter[], bible: boolean) => {
     let out = "";
@@ -302,7 +313,7 @@ export function assemble(sheets: Sheet[], options: { bible: boolean; known?: str
     }
     return clean(out);
   };
-  if (options.bible && !verses) uncertain.push("This book prints no verse numbers here, so the verses could not be checked.");
+  if (options.bible && !verses) uncertain.push(options.within !== undefined ? "Which verses these are is not certain, so they have no numbers." : "This book prints no verse numbers here, so the verses could not be checked.");
   const noteText = clean(say(join(notes)));
   return {
     text: verses ? verses.map((v) => `${v.heading ? `${plain(v.heading, true)}\n` : ""}${v.verse}\u00a0${plain(v.letters, true)}`).join("\n") : plain(all, options.bible),
@@ -313,10 +324,12 @@ export function assemble(sheets: Sheet[], options: { bible: boolean; known?: str
   };
 }
 
+const ANY = "any";
 interface Verse { chapter: number; verse: number; heading: Letter[] | null; letters: Letter[] }
-/** Cuts Bible text at its verse numbers: numbers that look alike and count on from the first verse. Null when the book has none. */
-function splitVerses(all: Letter[], size: number, chapter: number, verse: number): Verse[] | null {
-  const found: { at: number; to: number; chapter: number | null; verse: number; look: string }[] = [];
+interface Mark { at: number; to: number; chapter: number | null; verse: number; look: string }
+/** The numbers in Bible text that can be those of verses. */
+function marksIn(all: Letter[], size: number): Mark[] {
+  const found: Mark[] = [];
   for (let i = 0; i < all.length; i++) {
     const { size: own, font } = all[i];
     if (!own || !/\d/.test(all[i].c) || (i > 0 && all[i - 1].size === own && all[i - 1].font === font && /[\p{L}\p{N}:.]/u.test(all[i - 1].c))) continue;
@@ -326,17 +339,60 @@ function splitVerses(all: Letter[], size: number, chapter: number, verse: number
     const number = /^(?:(\d+)[:.])?(\d+)$/.exec(say(all.slice(i, to)));
     // A large number is that of a chapter, and stands in for its first verse.
     if (number && !number[1] && own > size * 1.2) found.push({ at: i, to, chapter: Number(number[2]), verse: 1, look: "" });
+    // Some books print "5.1" bold, and the other numbers not. It counts for any look, unless it is a reference such as "(5:1-11)".
+    else if (number?.[1] && number[2] === "1" && bold(all[i]) && /\s/.test(all[to]?.c ?? "") && !/[^\s]/.test(all[i - 1]?.c ?? "")) found.push({ at: i, to, chapter: Number(number[1]), verse: 1, look: ANY });
     else if (number && (own < size * 0.95 || bold(all[i]))) found.push({ at: i, to, chapter: number[1] ? Number(number[1]) : null, verse: Number(number[2]), look: `${Math.round(own * 10)} ${font}` });
     // Some books print the numbers like the text, each at the start of a line.
     else if (number && all[i].starts && all[to]?.c === " ") found.push({ at: i, to, chapter: null, verse: Number(number[2]), look: "line" });
+    // Some books print their own name in front of it, as in "1 Th 1:1". The "1" of the name is no verse then.
+    if (number?.[1]) {
+      let from = i;
+      while (from > 0 && all[from - 1].font === font && all[from - 1].size === own && all[from - 1].c !== "\n") from--;
+      const mark = found[found.length - 1];
+      if (mark && /^(?:[1-4] ?)?\p{Lu}\p{L}{0,5}\.? $/u.test(say(all.slice(from, i)))) {
+        if (mark.to === to) mark.at = from;
+        while (found.length > 1 && found[found.length - 2].at >= from) found.splice(found.length - 2, 1);
+      }
+    }
     i = to - 1;
   }
+  return found;
+}
+
+/**
+ * Cuts a section or a page of a Bible at its verse numbers. Nothing says where it starts, so its own numbers have to: they must
+ * count on from the first one to the verse that is known to be in it, or name the chapter themselves. Null when they do not.
+ */
+function splitSection(all: Letter[], size: number, within: { chapter: number; verse: number } | null): Verse[] | null {
+  const found = marksIn(all, size), starts = new Map<string, { chapter: number; verse: number; named: boolean }>();
+  for (const look of new Set(found.map((n) => n.look))) {
+    const first = found.find((n) => n.look === look)!;
+    // Some books print no number at the first verse of a chapter.
+    for (const verse of first.verse === 2 ? [2, 1] : [first.verse]) {
+      const add = (chapter: number, named: boolean) => { if (chapter > 0) starts.set(`${chapter}:${verse}`, { chapter, verse, named }); };
+      if (within && first.chapter === null) for (const back of [0, 1, 2]) add(within.chapter - back, false);
+      // The numbers before the start of chapter 9 are those of chapter 8.
+      const next = found.find((n) => n.at > first.at && n.chapter !== null && n.verse === 1);
+      if (first.chapter !== null) add(first.chapter, true);
+      else if (next) add(next.chapter! - 1, true);
+    }
+  }
+  const lists = [...starts.values()].map(({ chapter, verse, named }) => ({ named, verses: splitVerses(all, size, chapter, verse) ?? [], chapter, verse }))
+    .filter(({ verses: [first], chapter, verse }) => first?.chapter === chapter && first.verse === verse).sort((a, b) => b.verses.length - a.verses.length);
+  const holds = ({ verses }: { verses: Verse[] }) => within !== null && verses.some((v) => v.chapter === within.chapter && v.verse === within.verse);
+  // A long section is not read to its end, and then the known verse can be further on.
+  return (lists.find(holds) ?? lists.find((list) => list.named && list.verses.length > 2))?.verses ?? null;
+}
+
+/** Cuts Bible text at its verse numbers: numbers that look alike and count on from the first verse. Null when the book has none. */
+function splitVerses(all: Letter[], size: number, chapter: number, verse: number): Verse[] | null {
+  const found = marksIn(all, size);
   // Marks of notes are numbers too. The verses are the look that counts on for longest.
   const count = (look: string) => {
-    const list: typeof found = [];
+    const list: Mark[] = [];
     let now = { chapter, verse: verse - 1 };
     for (const n of found) {
-      if (n.look && n.look !== look) continue;
+      if (n.look && n.look !== ANY && n.look !== look) continue;
       // The number of the first verse can still follow, behind the title of a psalm.
       const last = list[list.length - 1];
       if (last && !last.look && n.look && n.verse === 1 && (n.chapter ?? last.chapter) === last.chapter) { list[list.length - 1] = { ...n, chapter: last.chapter }; continue; }

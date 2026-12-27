@@ -16,6 +16,9 @@ describe("the text of a page", () => {
   it("writes joined letters as the book has them, and leaves everything else alone", () => {
     expect(book([[["The ﬁrst oﬀer, eﬃcient; ‘naïve’ — 1–2 𝔓", 12]]]).text).toBe("The first offer, efficient; ‘naïve’ — 1–2 𝔓");
   });
+  it("writes the other form of the Hebrew ayin as the letter itself", () => {
+    expect(book([[["The word \ufb20\u05dd here", 12]]]).text).toBe("The word \u05e2\u05dd here");
+  });
   it("puts back what the pieces lack", () => {
     const page = sheet([[["It was so. And", 12]], [["then it ended.", 12]]], CITATION, { lost: "." });
     expect(page.pieces[0].text).not.toContain(".");
@@ -60,6 +63,43 @@ describe("Bible text", () => {
   it("goes on into the next chapter", () => {
     const found = bible([[["31 ", 9], ["The end.", 12]], [["2 ", 24], ["A start.", 12]], [["2 ", 9], ["More.", 12]]], { chapter: 1, verse: 31 });
     expect(found.verses.map((v) => `${v.chapter}:${v.verse}`)).toEqual(["1:31", "2:1", "2:2"]);
+  });
+  it("knows a first number that is bold, unlike the others", () => {
+    const found = bible([[["5.1 ", 9, "Serif-Bold"], ["First.", 12]], [["2 ", 9], ["Second.", 12]], [["3 ", 9], ["Third.", 12]]], { chapter: 5 });
+    expect(found.verses).toEqual([{ chapter: 5, verse: 1, text: "First." }, { chapter: 5, verse: 2, text: "Second." }, { chapter: 5, verse: 3, text: "Third." }]);
+  });
+  it("does not take a reference in a heading for a verse", () => {
+    const found = bible([[["7 ", 9], ["First.", 12]], [["A New Day (6:1-11)", 12, "Serif-Bold"]], [["8 ", 9], ["Second.", 12]]], { chapter: 5, verse: 7 });
+    expect(found.verses.map((v) => [v.chapter, v.verse, v.text])).toEqual([[5, 7, "First."], [5, 8, "Second."]]);
+  });
+  it.each(["1 Th 1:1 ", "Ge 1:1 "])("leaves out the name of the book in “%s”", (name) => {
+    const found = bible([[[name, 12, "Serif-Bold"], ["First.", 14]], [["2 ", 12, "Serif-Bold"], ["Second.", 14]]]);
+    expect(found.verses.map((v) => [v.chapter, v.verse, v.text])).toEqual([[1, 1, "First."], [1, 2, "Second."]]);
+    expect(found.text).toBe("1\u00a0First.\n2\u00a0Second.");
+  });
+
+  describe("of a section, which starts at a verse that is not known", () => {
+    const section = (lines: Lines, within: { chapter: number; verse: number } | null) => assemble([sheet(lines, CITATION)], { bible: true, within }), at = (found: ReturnType<typeof section>) => found.verses.map((v) => `${v.chapter}:${v.verse}`);
+    const small = (number: number): Lines[number] => [[`${number} `, 9], ["Some words.", 12]];
+    it("counts from the numbers that are there to the verse that is known", () => {
+      expect(at(section([small(28), small(29), small(30)], { chapter: 8, verse: 30 }))).toEqual(["8:28", "8:29", "8:30"]);
+      const crossing: Lines = [small(38), small(39), [["9 ", 24], ["Some words.", 12]], small(2)];
+      for (const within of [{ chapter: 8, verse: 39 }, { chapter: 9, verse: 2 }]) expect(at(section(crossing, within))).toEqual(["8:38", "8:39", "9:1", "9:2"]);
+    });
+    it("believes a chapter that the book names", () => {
+      const lines: Lines = [[["33:1 ", 9], ["Some words.", 12]], small(2), small(3)];
+      for (const within of [null, { chapter: 33, verse: 2 }, { chapter: 33, verse: 20 }]) expect(at(section(lines, within))).toEqual(["33:1", "33:2", "33:3"]);
+    });
+    it("counts back from the next chapter, for a page that starts in the middle of one", () => {
+      expect(at(section([small(24), small(25), [["137 ", 24], ["Some words.", 12]], small(2)], null))).toEqual(["136:24", "136:25", "137:1", "137:2"]);
+    });
+    it("gives no numbers when it cannot be certain", () => {
+      for (const within of [null, { chapter: 8, verse: 50 }]) {
+        const found = section([small(28), small(29), small(30)], within);
+        expect(found.verses).toEqual([]);
+        expect(found.uncertain).toEqual(["Which verses these are is not certain, so they have no numbers."]);
+      }
+    });
   });
   it("says so when there are no verse numbers", () => {
     const found = bible([[["Jesus wept.", 12]]], { chapter: 11, verse: 35 });
