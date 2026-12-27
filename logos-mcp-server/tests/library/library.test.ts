@@ -5,7 +5,7 @@ import { join } from "path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FoundBook } from "../../src/library/books.js";
 import { cut, Library, pickBook, refusal, type LibraryDeps } from "../../src/library/library.js";
 import { countUse, librarySettingsPath, readLibrarySettings, saveLibrarySettings, usedToday, type LibrarySettings } from "../../src/library/limits.js";
@@ -101,6 +101,8 @@ describe("the name of a book", () => {
   it("does not substitute commentary, recent translations or generated initials for a missing edition", async () => {
     const shelf = [book("COMM", "The King James Bible Commentary", "", "Commentary", "p"), book("REV", "King James 21st Century Version", "", "Bible", "p"), book("NASBS", "New American Study Bible", "NASB-S", "Bible", "p")];
     for (const name of ["The King James", "NASB"]) expect(await failure(() => pickBook(name, shelf))).toMatchObject({ code: "not_certain" });
+    const kjv = book("KJV1900", "King James Version", "KJV 1900", "Bible", "p");
+    expect(pickBook("KJV", [...shelf, kjv])).toBe(kjv);
   });
   it("lets the assistant choose between books with one name", async () => {
     expect(await failure(() => pickBook("NIV", [...BOOKS, book("SHORT", "Letters", "NIVAC 1 Jn", "Commentary", "p")]))).toMatchObject({ code: "not_owned", choices: [] });
@@ -620,6 +622,50 @@ describe("the library tools", () => {
     await Promise.all([closing, reading]);
     expect(await failure(() => mine.read({ resource: "FTV", passage: "John 2" }))).toMatchObject({ code: "closing" });
   });
+  it("cancels a queued HTTP tool call in the same authenticated MCP session", async () => {
+    settings.chatgpt = true;
+    const dir = mkdtempSync(join(tmpdir(), "logos-remote-cancel-")), entered: string[] = [];
+    let finish!: () => void;
+    const hold = new Promise<void>((resolve) => { finish = resolve; });
+    const mine = library({ read: async (_id, place) => {
+      entered.push(place.kind === "bible" ? place.reference : "");
+      await hold;
+      throw new Stop("wrong_place", "Fixture stopped.");
+    } });
+    const http = await startRemote(dir, {} as ChangeRequests, 0, mine);
+    let client: Client | undefined;
+    try {
+      const url = new URL(`http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`);
+      const authorization = readFileSync(grantAccess(dir, "business"), "utf8").trim();
+      const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization } } });
+      client = new Client({ name: "test", version: "1" });
+      await client.connect(transport);
+      expect(transport.sessionId).toBeTruthy();
+      const crossConnection = readFileSync(grantAccess(dir, "personal"), "utf8").trim();
+      const response = await fetch(url, { method: "DELETE", headers: { authorization: crossConnection, "mcp-session-id": transport.sessionId! } });
+      expect(response.status).toBe(404);
+      const active = call(client, "read_library", { resource: "FTV", passage: "John 1" });
+      await vi.waitFor(() => expect(entered).toEqual(["John 1"]));
+      const controller = new AbortController();
+      const queued = client.callTool({ name: "read_library", arguments: { resource: "FTV", passage: "John 2" } }, undefined, { signal: controller.signal }).catch(() => undefined);
+      const state = mine as unknown as { working: Set<unknown> };
+      await vi.waitFor(() => expect(state.working.size).toBe(2));
+      controller.abort();
+      await queued;
+      await vi.waitFor(() => expect(state.working.size).toBe(1));
+      finish();
+      await active;
+      expect(entered).toEqual(["John 1"]);
+      expect(used).toBe(0);
+      await transport.terminateSession();
+    } finally {
+      finish();
+      await client?.close();
+      http.closeAllConnections();
+      http.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("what the second review found", () => {
@@ -663,6 +709,13 @@ describe("what the second review found", () => {
     expect(await failure(() => library().read({ resource: "olives", section: "The bread of life" }))).toMatchObject({ code: "wrong_place" });
     texts.result = { section: "3. The Bread of Life" };
     expect(await library().read({ resource: "olives", section: "The bread of life" })).not.toHaveProperty("uncertain");
+    const appendix = "Appendix I: The chronology of the kings of Judah";
+    list = { total: 1, results: [result(1, "PLAIN", appendix)] };
+    texts.result = { section: appendix.replace(" I:", " II:"), above: ["Chapter 9"] };
+    expect(await failure(() => library().read({ resource: "olives", section: appendix }))).toMatchObject({ code: "wrong_place" });
+    expect(await failure(() => library().read({ resource: "olives", section: `Chapter 9 > ${appendix}` }))).toMatchObject({ code: "no_section" });
+    list = { total: 1, results: [result(1, "PLAIN", appendix.replace(" I:", " II:"))] };
+    expect(await failure(() => library().read({ resource: "olives", section: appendix }))).toMatchObject({ code: "wrong_place" });
     headings = [{ title: "Chapter 5: Romans 9–11", level: 0 }];
     list = { total: 1, results: [result(1, "PLAIN", "Chapter 5: Romans 9–11")] };
     expect(await failure(() => library().read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({ code: "no_section" });

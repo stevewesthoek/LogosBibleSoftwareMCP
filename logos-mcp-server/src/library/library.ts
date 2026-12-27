@@ -63,6 +63,7 @@ const card = ({ title, authors, abbreviation, resourceId }: FoundBook) => ({ tit
 /** Words that make a title another book than the one without them. */
 const OTHER_BOOK = new Set(["new", "revised", "updated", "study", "notes", "application", "interlinear", "reverse", "abridged", "concise", "compact", "expanded", "supplement", "companion", "workbook", "concordance", "audio", "apocrypha", "apparatus", "apparatuses"]);
 const editionWord = (word: string) => OTHER_BOOK.has(word) || /^(?:(?:18|19|20)\d\d|edition)$/.test(word);
+const BIBLE_ALIASES: Readonly<Record<string, string>> = { kjv: "king james version", esv: "english standard version" };
 
 /**
  * The one book that a name means. An abbreviation has to be that of the book, so
@@ -86,6 +87,7 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
   const ways: ((book: FoundBook) => boolean)[] = [
     (book) => book.resourceId.toLowerCase() === name.trim().toLowerCase(),
     (book) => (book.abbreviation !== "" && solid(book.abbreviation) === short) || plain(book.title) === wanted,
+    (book) => book.type === "Bible" && plain(book.title).replace(/^the /, "") === BIBLE_ALIASES[short],
     (book) => !book.abbreviation && !missingEdition(book) && words.length === 1 && short.length > 2 && initials(book.title) === short,
     ...(abbreviated ? [] : [
       (book: FoundBook) => main(book.title) === wanted.replace(/^the /, "") && !missingEdition(book),
@@ -177,10 +179,10 @@ const searchedFor = (list: LibrarySearch) => list.query.replace(/^heading:/, "")
 const isHeading = (seen: string, wanted: string) => likeness(seen, wanted) >= 0.85 && (seen.match(/\d+/g) ?? []).join() === (wanted.match(/\d+/g) ?? []).join();
 function sameSectionHeading(opened: string, expected: string): boolean {
   if (!opened.trim() || !expected.trim()) return false;
-  if (isHeading(inFigures(opened), inFigures(expected))) return true;
+  if (inFigures(opened) === inFigures(expected)) return true;
   const ordinal = /^(\d+)\.\s+(.+)$/;
   const a = ordinal.exec(opened), b = ordinal.exec(expected);
-  return Boolean(Boolean(a) !== Boolean(b) && isHeading(inFigures(a?.[2] ?? opened), inFigures(b?.[2] ?? expected)));
+  return Boolean(Boolean(a) !== Boolean(b) && inFigures(a?.[2] ?? opened) === inFigures(b?.[2] ?? expected));
 }
 /** A section, and whether it is certainly the only one with its heading. */
 type Section = ResultText & { alone: boolean };
@@ -519,7 +521,11 @@ export class Library {
     const text = await this.readResult(`${id}-${result.rank}`, true);
     const opened = text.section || text.text.split("\n")[0];
     const numbered = /^(?:(?:chapter|part) )?\d+$/.test(inFigures(heading));
-    if ((numbered && ![opened, ...(text.above ?? [])].some((title) => isAbove(heading, title))) || (!sameSectionHeading(opened, result.heading) && (!resolvedHeading || !sameSectionHeading(opened, resolvedHeading)))) {
+    const matchesAsked = sameSectionHeading(opened, heading) || headingsLike(heading, [{ title: opened, level: 0 }]).length > 0;
+    const matchesCatalog = Boolean(resolvedHeading && (sameSectionHeading(opened, resolvedHeading) ||
+      (sameSectionHeading(opened, searchedFor(list)) && sameSectionHeading(opened, result.heading) && resolvedHeading.split(": ").some((part) => sameSectionHeading(opened, part)))));
+    const verifiedHeading = matchesAsked || matchesCatalog;
+    if ((numbered && ![opened, ...(text.above ?? [])].some((title) => isAbove(heading, title))) || !verifiedHeading) {
       throw new Stop("wrong_place", `Logos did not open the verified heading for “${heading}”. Give the exact heading or page.`);
     }
     return { ...text, alone: true };
@@ -537,11 +543,11 @@ export class Library {
     const matched: ResultText[] = [];
     for (const result of fitting.slice(0, TRIES)) {
       const text = await this.readResult(`${id}-${result.rank}`, true, { part: true }).catch((error) => {
-        if (!(error instanceof Stop) || error.code !== "wrong_book") throw error;
+        if (!(error instanceof Stop) || !["wrong_book", "wrong_place"].includes(error.code)) throw error;
         return null;
       });
       if (!text) continue;
-      if (text.resourceId !== book.resourceId || !text.above || !areAbove(parents, text.above) || !isHeading(text.section || text.text.split("\n")[0], name)) continue;
+      if (text.resourceId !== book.resourceId || !text.above || !areAbove(parents, text.above) || !sameSectionHeading(text.section || text.text.split("\n")[0], name)) continue;
       matched.push(text);
     }
     if (matched.length > 1) throw new Unclear("several_sections", `Several parts match “${path.join(PATH)}”. Give a page to select one.`, matched.map(({ place }) => ({ place })));

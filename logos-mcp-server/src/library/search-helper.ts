@@ -180,7 +180,7 @@ case "results", "choose":
     answer(["outcome": "done", "detail": "", "tabs": before.joined(separator: ";")])
   }
   // An absent or unreadable scrollbar is not evidence that the whole list fits.
-  let endVerified = part?.thumb().map { $0.top + $0.size >= list.height - 4 } ?? false
+  let endVerified = (first?.top ?? .infinity) <= 4 && (part?.thumb().map { $0.top + $0.size >= list.height - 4 } ?? false)
   answer(["outcome": "done", "detail": "", "scope": scope, "mode": mode, "pages": pages, "endVerified": endVerified])
 
 default:

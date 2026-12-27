@@ -106,8 +106,7 @@ The last one ends in the window where you approve changes to your notes. Reading
 | `metadata` | Titles, authors and types |
 | `refused` | Nothing was read, and why |
 
-What the assistant itself concludes has none of these labels. If a line of a text is uncertain, the
-answer names it. A book you do not own is never replaced by another one: ask for the NIV without
+The response reports when the preview contains uncertain wording, order or numbering. Check the cited place in Logos before quoting an uncertain excerpt. A book you do not own is never replaced by another one: ask for the NIV without
 owning it, and you hear that it is missing.
 
 **What is not in an answer, it says itself:**

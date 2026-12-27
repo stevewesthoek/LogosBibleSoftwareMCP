@@ -17,6 +17,7 @@ export const REMOTE_PATH = "/mcp";
 export async function startRemote(dir: string, requests: ChangeRequests, port = REMOTE_PORT, library?: Library) {
   return startHttpTransport(() => { throw new Error("unreachable"); }, {
     port, path: REMOTE_PATH,
+    sessionKey: (request) => request.headers.authorization,
     authorize: (request) => {
       const connection = identify(dir, request.headers.authorization);
       return connection && (() => createNotesServer({ requests, library, source: CONNECTIONS[connection], remote: true }));

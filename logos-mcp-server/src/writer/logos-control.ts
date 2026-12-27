@@ -261,9 +261,11 @@ func requireOwnerIdle() {
 func requireCurrentCall() {
   requireFront()
   if let marker = input["cancelMarker"], FileManager.default.fileExists(atPath: marker) {
+    cleanUp()
     answer(["outcome": "cancelled", "detail": "the client left"])
   }
   if let seconds = input["callDeadline"].flatMap(Double.init), Date().timeIntervalSince1970 >= seconds {
+    cleanUp()
     answer(["outcome": "no_time", "detail": "the call deadline passed"])
   }
 }

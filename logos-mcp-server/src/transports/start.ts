@@ -1,10 +1,26 @@
+import { randomUUID } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import { isIP } from "node:net";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { isInitializeRequest, isJSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
 
 export type McpServerFactory = () => McpServer;
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const SESSION_IDLE_MS = 30 * 60_000;
+const MAX_SESSIONS = 128;
+
+async function jsonBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if ((bytes += data.length) > MAX_BODY_BYTES) throw new Error("Request too large");
+    chunks.push(data);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
 
 function isAllowedLoopbackAuthority(authority: string | undefined, port: number, allowedHosts: Set<string>): boolean {
   if (!authority) return false;
@@ -23,6 +39,8 @@ export async function startHttpTransport(
     host?: string; port?: number; path?: string;
     /** Chooses the server for a caller, or null to turn it away. Without it, every local caller gets the same server. */
     authorize?: (request: IncomingMessage) => McpServerFactory | null;
+    /** Authenticated clients can negotiate sessions so cancellation reaches the original call. */
+    sessionKey?: (request: IncomingMessage) => string | undefined;
   } = {},
 ): Promise<HttpServer> {
   const host = options.host ?? "127.0.0.1";
@@ -33,6 +51,7 @@ export async function startHttpTransport(
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("HTTP port must be between 0 and 65535.");
   if (!path.startsWith("/") || path.includes("?")) throw new Error("HTTP MCP path must be an absolute URL path.");
   const allowedHosts = new Set([host.toLowerCase(), "localhost", "127.0.0.1", "[::1]"]);
+  const sessions = new Map<string, { key: string; transport: StreamableHTTPServerTransport; refresh: () => void }>();
 
   const httpServer = createHttpServer(async (request, response) => {
     if (request.url?.split("?", 1)[0] !== path) {
@@ -71,20 +90,69 @@ export async function startHttpTransport(
       response.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
       return;
     }
+    const key = options.sessionKey?.(request), id = request.headers["mcp-session-id"];
+    let body: unknown;
+    if (key && request.method === "POST") {
+      try {
+        body = await jsonBody(request);
+      } catch {
+        response.writeHead(400).end("Invalid MCP request");
+        return;
+      }
+    }
+    if (key && id) {
+      const session = typeof id === "string" ? sessions.get(id) : undefined;
+      if (!session || session.key !== key) { response.writeHead(404).end(); return; }
+      session.refresh();
+      if (isJSONRPCRequest(body)) {
+        const requestId = body.id;
+        response.once("close", () => {
+          if (!response.writableFinished) session.transport.onmessage?.({
+            jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId },
+          });
+        });
+      }
+      try {
+        await session.transport.handleRequest(request, response, body);
+      } catch {
+        if (!response.headersSent) response.writeHead(500).end("MCP request failed");
+        else response.end();
+      }
+      return;
+    }
+
+    const stateful = Boolean(key && isInitializeRequest(body));
+    if (stateful && sessions.size >= MAX_SESSIONS) { response.writeHead(503).end(); return; }
     const mcpServer = factory();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    let sessionId: string | undefined, expiry: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(expiry);
+      expiry = setTimeout(closeRequest, SESSION_IDLE_MS);
+      expiry.unref();
+    };
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: stateful ? randomUUID : undefined,
+      onsessioninitialized: stateful ? (id) => {
+        sessionId = id;
+        sessions.set(id, { key: key!, transport, refresh });
+        refresh();
+      } : undefined,
+      onsessionclosed: stateful ? (id) => { sessions.delete(id); clearTimeout(expiry); } : undefined,
+    });
     let closed = false;
     const closeRequest = () => {
       if (closed) return;
       closed = true;
+      clearTimeout(expiry);
+      if (sessionId) sessions.delete(sessionId);
       void transport.close();
       void mcpServer.close();
     };
-    response.once("close", closeRequest);
+    response.once("close", () => { if (!sessionId) closeRequest(); });
 
     try {
       await mcpServer.connect(transport);
-      await transport.handleRequest(request, response);
+      await transport.handleRequest(request, response, body);
     } catch {
       closeRequest();
       if (!response.headersSent) response.writeHead(500).end("MCP request failed");
