@@ -190,16 +190,16 @@ export class LibraryReader {
    * @param query - The search that gave the result.
    * @throws Stop when the text cannot be read, or is not certainly from this book.
    */
-  async readResult(query: string, result: SearchResult, options: { scope?: "section" } = {}): Promise<ResultText> {
+  async readResult(query: string, result: SearchResult, options: { scope?: "section"; /** A part below a chapter. It starts halfway a page, so the page itself does not lead to it. */ part?: boolean } = {}): Promise<ResultText> {
     const wanted = plainQuery(query);
     let spare: ReadText | null = null;
-    if (result.resourceId) {
+    if (result.resourceId && !options.part) {
       // In a Bible, the passage says more than the page.
       const passageFirst = BIBLES.has(this.deps.library().get(result.resourceId)?.type ?? "");
       const places = passageFirst ? [...result.places].sort((a, b) => Number(b.kind === "bible") - Number(a.kind === "bible")) : result.places;
       for (const place of places.slice(0, 2)) {
         try {
-          const text = await this.read(result.resourceId, place, { pages: options.scope ? MOST_PAGES : SECTION_PAGES, ...options }), at = findSnippet(text.text, result.snippet.text);
+          const text = await this.read(result.resourceId, place, { pages: options.scope ? MOST_PAGES : SECTION_PAGES, scope: options.scope }), at = findSnippet(text.text, result.snippet.text);
           // A page can start in the section before the one that was found.
           if (options.scope && !sameHeading(text.section, result.heading)) continue;
           if (at !== null) return { ...text, context: around(text.text, at, CONTEXT), matched: true };
@@ -265,8 +265,8 @@ export class LibraryReader {
     });
   }
 
-  /** Lets macOS get ready to recognise text, which can take long once, before anything is open in Logos. */
-  private async prepared<T>(work: () => Promise<T>): Promise<T> {
+  /** Lets macOS get ready to recognise text, which can take long once. It does nothing in Logos. */
+  async prepare(): Promise<void> {
     this.ready ??= this.list("prepare");
     try {
       await this.ready;
@@ -274,6 +274,10 @@ export class LibraryReader {
       this.ready = null;
       throw error;
     }
+  }
+  /** Before anything is open in Logos. */
+  private async prepared<T>(work: () => Promise<T>): Promise<T> {
+    await this.prepare();
     return work();
   }
 
@@ -322,7 +326,10 @@ export class LibraryReader {
       const read = await this.step("read", { scope, pages, ...(scope === "section" || !BIBLES.has(type) ? { contents: "yes" } : {}) });
       // Where a book treats verses together, its text at that place can end before it comes to the verse that was asked for. The section goes on.
       if (scope === "section" || !(!BIBLES.has(type) && coversPlace(String(read.place), place))) return { left, read, start: null };
-      return { left, read: await this.step("read", { scope: "section", contents: "yes", pages }), start: read };
+      // It is the same section, so its headings are looked up once. That takes seconds.
+      const { section, above, under } = read, known = section !== undefined && under !== undefined;
+      const all: HelperReply = await this.step("read", { scope: "section", pages, ...(known ? {} : { contents: "yes" }) });
+      return { left, read: known ? { ...all, section, above, under } : all, start: read };
     });
     const shown = String(read.place), sheets = read.sheets as Sheet[], total = Number(read.pages), whole = options.scope === "section" || start !== null;
     const range = place.kind === "bible" && isPlace(shown, place) ? parseShown(shown) : null;

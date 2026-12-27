@@ -166,7 +166,7 @@ describe("saying what was not looked at", () => {
 describe("parts of a chapter", () => {
   const under = (rank: number, place: number) => result(rank, "PLAIN", "Conclusion", { kind: "page", page: String(place) });
   const shelf = (above: Record<number, string[] | null>) => library({ readResult: async (query, found) => {
-    calls.push(`result ${found.rank} of ${query}`);
+    calls.push(`part ${found.rank}`);
     return { kind: "source_text", resourceId: "LLS:PLAIN", title: "Bread and Olives", place: "Page 12", wider: false, section: "Conclusion", above: above[found.rank], under: [], stopsAt: null, from: 0, text: `Conclusion ${found.rank}.`, verses: [], notes: [], citation: "Cited", uncertain: [], identifiedBy: "citation", pages: { read: 1, total: 1 }, link: "", linkOpens: "place", tidied: true, context: "", matched: true };
   } });
   beforeEach(() => {
@@ -176,6 +176,13 @@ describe("parts of a chapter", () => {
   it("opens the part that the book itself puts under this chapter", async () => {
     const mine = shelf({ 1: ["Chapter 8: Oil"], 2: ["Chapter 9: Salt"], 3: ["Chapter 10: Fish"] });
     expect(await mine.read({ resource: "olives", section: "Chapter 9 > Conclusion" })).toMatchObject({ text: "Conclusion 2.", within: "Chapter 9: Salt" });
+    // Where the chapter starts is found by its title too, when the book prints its number on a line of its own. Then the first try is right.
+    calls = [];
+    const parts = list, start = { ...list, results: [result(1, "PLAIN", "Salt", { kind: "page", page: "88" })] };
+    const next = shelf({ 1: ["Chapter 8: Oil"], 2: ["Chapter 9: Salt"], 3: ["Chapter 10: Fish"] }), { reader } = (next as unknown as { deps: LibraryDeps }).deps;
+    reader.search = async (query) => ({ query, scope: ["All Books"], link: "", tidied: true, unread: 0, joined: true, ...(query.includes("Conclusion") ? parts : query === 'heading:"Salt"' ? start : { results: [], total: 0 }) });
+    expect(await next.read({ resource: "olives", section: "Chapter 9 > Conclusion" })).toMatchObject({ text: "Conclusion 2." });
+    expect(calls.filter((call) => call.startsWith("part"))).toEqual(["part 2"]);
   });
   it("refuses, with the parts of that name, when none is certainly under it", async () => {
     for (const above of [{ 1: ["Chapter 8: Oil"], 2: ["Chapter 19: Salt"], 3: ["Chapter 10: Fish"] }, { 1: null, 2: null, 3: null }]) {
@@ -232,6 +239,12 @@ describe("one request at a time", () => {
     [settings.day, used] = [500, 0];
     await mine.search({ query: "bread" });
     expect(used).toBeGreaterThan(20);
+  });
+  it("gets ready for a search during the first request, once, and again when that failed", async () => {
+    let ready = 0;
+    const mine = library({ prepare: async () => { if (++ready === 1) throw new Stop("no_permission", "not yet"); } });
+    for (let i = 0; i < 4; i++) { mine.find({ about: "bread" }); await new Promise((done) => setTimeout(done, 1)); }
+    expect(ready).toBe(2);
   });
   it("uses the same list for the same search, until it can have changed", async () => {
     const mine = library(), one = await mine.search({ query: "bread" }) as Answer, two = await mine.search({ query: "bread" }) as Answer;

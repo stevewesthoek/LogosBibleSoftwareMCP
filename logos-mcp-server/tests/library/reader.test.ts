@@ -134,7 +134,7 @@ describe("reading a book", () => {
     const text = await reader.read("LLS:DICT", PASSAGE);
     expect(text).toMatchObject({ place: "Romans 8:26–30", wider: true, section: "8:18–30 Hope", under: [] });
     expect(text.text.slice(text.from)).toMatch(/^On these verses together\s+And at last/);
-    expect(reads).toEqual([{ scope: "place", contents: "yes" }, { scope: "section", contents: "yes" }]);
+    expect(reads).toEqual([{ scope: "place", contents: "yes" }, { scope: "section", contents: undefined }]);
     expect(await fakeLogos({ sheets: [other] }).reader.read("LLS:DICT", PASSAGE)).toMatchObject({ place: "Romans 8:28", wider: false });
     // A Bible has every verse by itself.
     for (const [id, place] of [["LLS:TEST", "Romans 8:26–30"], ["LLS:DICT", "Romans 8:15"]]) expect(await code(() => fakeLogos({ place, sheets: [id === "LLS:TEST" ? PAGE : other] }).reader.read(id, PASSAGE))).toBe("wrong_place");

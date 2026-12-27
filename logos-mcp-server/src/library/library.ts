@@ -11,7 +11,7 @@ import { createReader, type Heading, type Headings, type LibraryReader, type Lib
 import { likeness, type SearchResult } from "./results.js";
 
 export interface LibraryDeps {
-  reader: Pick<LibraryReader, "read" | "search" | "readResult" | "headings">;
+  reader: Pick<LibraryReader, "read" | "search" | "readResult" | "headings"> & Partial<Pick<LibraryReader, "prepare">>;
   /** The owner's books that fit. */
   books: (query: BookQuery) => FoundBook[];
   settings: () => LibrarySettings;
@@ -181,10 +181,16 @@ export class Library {
   private readonly calls = new AsyncLocalStorage<Call>();
   private last: Promise<unknown> = Promise.resolve();
   private closed = false;
+  private warmed: Promise<unknown> | null = null;
   constructor(private readonly deps: LibraryDeps) {}
 
   settings(): LibrarySettings {
     return this.deps.settings();
+  }
+
+  /** Gets macOS ready for the first search while a book is being read. It can take half a minute, once. */
+  private warm(): void {
+    this.warmed ??= Promise.resolve(this.deps.reader.prepare?.()).catch(() => { this.warmed = null; });
   }
 
   /** Does all that one request asks. What waits for its turn is not started when the client has left, or would no longer get the answer. */
@@ -201,6 +207,7 @@ export class Library {
 
   find({ about, author, type, language, passage, limit = FIND }: FindRequest): object {
     if (![about, author, type, language, passage].some((part) => part?.trim())) throw new Stop("too_wide", "Say what to look for: a title or subject, an author, a type, a language or a passage.");
+    this.warm();
     let found = this.books({ about, author, passage });
     if (about) {
       // Logos does not look at abbreviations.
@@ -393,10 +400,10 @@ export class Library {
     }) as Promise<ReadText>;
   }
 
-  private readResult(handle: string, whole = false): Promise<ResultText> {
+  private readResult(handle: string, whole = false, part = false): Promise<ResultText> {
     const [, id, rank] = /^(\w+)-(\d+)$/.exec(handle.trim()) ?? [], search = this.searches.get(id), found = search?.results.find((result) => result.rank === Number(rank));
     if (!search || !found) throw new Stop("unknown_result", "This search result is no longer known. Search again, and use the result that is given then.");
-    return this.keep(`result ${id}-${rank} ${whole}`, () => this.deps.reader.readResult(search.query, found, whole ? { scope: "section" } : {})) as Promise<ResultText>;
+    return this.keep(`result ${id}-${rank} ${whole}`, () => this.deps.reader.readResult(search.query, found, whole ? { scope: "section", ...(part ? { part } : {}) } : {})) as Promise<ResultText>;
   }
 
   /** A chapter or section by its heading, which Logos finds in all books at once. */
@@ -447,7 +454,7 @@ export class Library {
     const after = (result: SearchResult) => (pageOf(result) >= from ? 0 : 1);
     fitting.sort((a, b) => after(a) - after(b) || pageOf(a) - pageOf(b));
     for (const result of fitting.slice(0, TRIES)) {
-      const text = await this.readResult(`${id}-${result.rank}`, true);
+      const text = await this.readResult(`${id}-${result.rank}`, true, true);
       if (text.resourceId === book.resourceId && text.above && parents.every((one) => text.above!.some((title) => headingsLike(one, [{ title, level: 0 }]).length > 0))) return { ...text, alone: true };
     }
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
@@ -455,9 +462,13 @@ export class Library {
 
   /** The page where a chapter starts, or 0 when that is not known. */
   private async startOf(book: FoundBook, heading: string): Promise<number> {
-    const [title = heading] = headingsLike(heading, (await this.headingsOf(book)).list).map((one) => one.title);
-    const { own } = await this.findHeading(book, title.replace(/ *\([^)]*\)$/, ""));
-    return own.length ? pageOf(own[0]) : 0;
+    const [title = heading] = headingsLike(heading, (await this.headingsOf(book)).list).map((one) => one.title.replace(/ *\([^)]*\)$/, "") || one.title);
+    // The book itself can print “Chapter 9” on a line of its own.
+    for (const name of [title, title.split(/: (.+)/)[1]]) {
+      const page = name ? pageOf((await this.findHeading(book, name)).own[0] ?? { places: [] }) : 0;
+      if (page) return page;
+    }
+    return 0;
   }
 
   /** @param near - Words of which one has to be close by. They bring the results of this book to the front. */
@@ -527,6 +538,7 @@ export class Library {
   private work<T>(start: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new Stop("closing", "This server is ending."));
     if (this.working.size >= AT_ONCE) return Promise.reject(new Stop("busy", `Logos shows one place at a time, and ${AT_ONCE} are already waiting. Ask for this one again when those have come.`));
+    this.warm();
     const call = this.calls.getStore(), before = this.last;
     const work = (async () => {
       await before;
