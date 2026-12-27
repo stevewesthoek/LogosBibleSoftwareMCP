@@ -46,6 +46,8 @@ const STOPS_ALL = ["in_use", "other_desktop", "mac_locked", "busy", "no_permissi
 const AT_ONCE = 4;
 /** Clients give up on a call after about a minute. Nothing is opened in Logos after this, counted from when the call came. */
 const START_WITHIN_MS = 28_000;
+/** Time to reopen the search, read another hit and restore the UI. */
+const CHECK_ANOTHER_PART_MS = 12_000;
 
 /** What people call a type, and what Logos calls it. */
 const TYPES: Record<string, RegExp> = {
@@ -187,7 +189,7 @@ const allBooks = (list: LibrarySearch) => ["All Books", "All Text", "All Passage
 const isWhole = (list: LibrarySearch) => allBooks(list) && list.endVerified === true && list.total !== null && list.results.length === list.total && list.joined && !list.unread;
 const resultsLeft = (total: number | null, shown: number) => (total === null ? "Logos did not give an exact count." : total > shown ? `Logos reported ${total - shown} more.` : "The complete list could not be verified.");
 const telling = (title: string) => [...new Set(plain(title.split(": ")[0]).match(/\p{L}{4,}/gu) ?? [])].sort((a, b) => b.length - a.length).slice(0, 2);
-const queryWords = (heading: string) => heading.replace(/["“”:]/g, " ").replace(/\s+/g, " ").trim();
+const queryWords = (heading: string) => heading.match(/[\p{L}\p{M}\p{N}]+/gu)?.join(" ") ?? "";
 const searchedFor = (list: LibrarySearch) => list.query.replace(/^heading:/, "").replace(/ AND [^"]*$/, "");
 /** With room for a letter that was recognised wrongly, but not for a number: chapter 8 is not chapter 9. */
 const isHeading = (seen: string, wanted: string) => likeness(seen, wanted) >= 0.85 && (seen.match(/\d+/g) ?? []).join() === (wanted.match(/\d+/g) ?? []).join();
@@ -504,7 +506,8 @@ export class Library {
     if (!/[\p{L}\p{N}]/u.test(words)) throw new Stop("unclear_place", "Give the heading of the chapter or section, or a few words of it.");
     // “Chapter 9” or “Introduction” is a heading of many books, so a search finds those of others first. The book itself knows what it calls it.
     const short = words.split(" ").length < 3;
-    let found = short ? null : await this.findHeading(book, words), listed: Headings = { list: [], complete: false }, only = false, resolvedHeading = "";
+    const numbered = /^(?:(?:chapter|part) )?\d+$/.test(inFigures(heading));
+    let found = short ? null : await this.findHeading(book, words), listed: Headings = { list: [], complete: false }, only = false, resolvedHeading = "", catalogParent = "";
     if (!found?.own.length) {
       listed = await this.headingsOf(book);
       const fitting = headingsLike(words, listed.list), paths = fitting.map((one) => pathOf(one, listed.list));
@@ -518,7 +521,11 @@ export class Library {
         // The book itself can print “Chapter 9” on a line of its own.
         if (!found.own.length && rest) found = await this.findHeading(book, rest);
         if (found.own.length) resolvedHeading = title;
-        only = listed.complete && fitting.length === 1 && fitting[0].level === 0;
+        const selected = fitting[0];
+        if (numbered && selected.level === 1) {
+          catalogParent = listed.list.slice(0, listed.list.indexOf(selected)).findLast(({ level }) => level === 0)?.title ?? "";
+        }
+        only = listed.complete && fitting.length === 1 && (selected.level === 0 || Boolean(catalogParent));
       }
       // Many chapters have a “Conclusion”. With words from the title of the book, the search finds those of this book first.
       if (!found?.own.length) found = await this.findHeading(book, words, telling(book.title));
@@ -537,14 +544,17 @@ export class Library {
     }
     const text = await this.readResult(`${id}-${result.rank}`, true);
     const opened = text.section || text.text.split("\n")[0];
-    const numbered = /^(?:(?:chapter|part) )?\d+$/.test(inFigures(heading));
     const matchesAsked = sameSectionHeading(opened, heading);
     const matchesResult = sameSectionHeading(opened, result.heading) &&
       ` ${inFigures(result.heading)} `.includes(` ${inFigures(heading)} `);
     const matchesCatalog = Boolean(resolvedHeading && (sameSectionHeading(opened, resolvedHeading) ||
       (sameSectionHeading(opened, searchedFor(list)) && sameSectionHeading(opened, result.heading) && resolvedHeading.split(": ").some((part) => sameSectionHeading(opened, part)))));
     const verifiedHeading = matchesAsked || matchesResult || matchesCatalog;
-    if ((numbered && ![opened, ...(text.above ?? [])].some((title) => isAbove(heading, title))) || !verifiedHeading) {
+    const above = text.above ?? [];
+    const chapterInPath = above.length > 0 && isAbove(heading, above[above.length - 1]);
+    const parent = above.at(chapterInPath ? -2 : -1);
+    const parentVerified = !catalogParent || isWhole(list) || (parent !== undefined && isAbove(catalogParent, parent));
+    if ((numbered && ![opened, ...(text.above ?? [])].some((title) => isAbove(heading, title))) || !verifiedHeading || !parentVerified) {
       throw new Stop("wrong_place", `Logos did not open the verified heading for “${heading}”. Give the exact heading or page.`);
     }
     return { ...text, alone: true };
@@ -560,7 +570,13 @@ export class Library {
     const after = (result: SearchResult) => (pageOf(result) >= from ? 0 : 1);
     fitting.sort((a, b) => after(a) - after(b) || pageOf(a) - pageOf(b));
     const matched: ResultText[] = [];
+    let checked = 0;
     for (const result of fitting.slice(0, TRIES)) {
+      // Preserve a proved match if another visit is unlikely to finish before
+      // the deadline. The response still discloses incomplete disambiguation.
+      const call = this.calls.getStore();
+      if (matched.length && call && call.until - this.deps.now() < CHECK_ANOTHER_PART_MS) break;
+      checked++;
       const text = await this.readResult(`${id}-${result.rank}`, true, { part: true }).catch((error) => {
         if (!(error instanceof Stop) || !["wrong_book", "wrong_place"].includes(error.code)) throw error;
         return null;
@@ -570,7 +586,7 @@ export class Library {
       matched.push(text);
     }
     if (matched.length > 1) throw new Unclear("several_sections", `Several parts match “${path.join(PATH)}”. Give a page to select one.`, matched.map(({ place }) => ({ place })));
-    if (matched.length) return { ...matched[0], alone: fitting.length <= TRIES && isWhole(list) };
+    if (matched.length) return { ...matched[0], alone: checked === fitting.length && isWhole(list) };
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
   }
 
@@ -587,7 +603,11 @@ export class Library {
 
   /** @param near - Words of which one has to be close by. They bring the results of this book to the front. */
   private async findHeading(book: FoundBook, heading: string, near: string[] = []): Promise<{ list: LibrarySearch; own: SearchResult[] }> {
-    const words = [...new Set(near)], list = await this.listed(`heading:"${queryWords(heading)}"${words.length ? ` AND ${words.length > 1 ? `(${words.join(" OR ")})` : words[0]}` : ""}`, FILTERED_SCREENS);
+    const words = [...new Set(near)], label = queryWords(heading);
+    // Logos stores a quoted single word as an unquoted operand. Send that form
+    // directly so the exact query can be verified in both the panel and history.
+    const operand = /^[\p{L}\p{N}]+$/u.test(label) && !/^(?:AND|OR|NOT)$/i.test(label) ? label : `"${label}"`;
+    const list = await this.listed(`heading:${operand}${words.length ? ` AND ${words.length > 1 ? `(${words.join(" OR ")})` : words[0]}` : ""}`, FILTERED_SCREENS);
     return { list, own: list.results.filter((result) => (result.resourceId !== null ? result.resourceId === book.resourceId : result.candidates.includes(book.resourceId))) };
   }
 

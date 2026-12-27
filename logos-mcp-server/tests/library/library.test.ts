@@ -218,9 +218,21 @@ describe("parts of a chapter", () => {
     calls = [];
     const parts = list, start = { ...list, results: [result(1, "PLAIN", "Salt", { kind: "page", page: "88" })] };
     const next = shelf({ 1: ["Chapter 8: Oil"], 2: ["Chapter 9: Salt"], 3: ["Chapter 10: Fish"] }), { reader } = (next as unknown as { deps: LibraryDeps }).deps;
-    reader.search = async (query) => ({ query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 0, joined: true, ...(query.includes("Conclusion") ? parts : query === 'heading:"Salt"' ? start : { results: [], total: 0 }) });
+    reader.search = async (query) => ({ query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 0, joined: true, ...(query.includes("Conclusion") ? parts : query === 'heading:Salt' ? start : { results: [], total: 0 }) });
     expect(await next.read({ resource: "olives", section: "Chapter 9 > Conclusion" })).toMatchObject({ text: "Conclusion 2." });
     expect(calls.filter((call) => call.startsWith("part"))[0]).toBe("part 2");
+  });
+  it("keeps a verified path and discloses remaining candidates when the next visit cannot finish", async () => {
+    const mine = shelf({ 1: ["Chapter 9: Salt"], 2: ["Chapter 9: Salt"], 3: ["Chapter 10: Fish"] });
+    const { reader } = (mine as unknown as { deps: LibraryDeps }).deps;
+    const read = reader.readResult;
+    reader.readResult = async (...args) => {
+      clock += 17_000;
+      return read(...args);
+    };
+    const answer = await mine.serve(() => mine.read({ resource: "olives", section: "Chapter 9 > Conclusion" }));
+    expect(answer).toMatchObject({ text: "Conclusion 1.", within: "Chapter 9: Salt", uncertain: [expect.stringContaining("another part")] });
+    expect(calls.filter((call) => call.startsWith("part"))).toEqual(["part 1"]);
   });
   it("refuses, with the parts of that name, when none is certainly under it", async () => {
     for (const above of [{ 1: ["Chapter 8: Oil"], 2: ["Chapter 19: Salt"], 3: ["Chapter 10: Fish"] }, { 1: null, 2: null, 3: null }]) {
@@ -414,9 +426,20 @@ describe("reading", () => {
     calls.length = 0;
     list = { total: 1, results: [result(1, "PLAIN", "11. Of Ropes and Knots")] };
     await shelf.read({ resource: "olives", section: "11" });
-    expect(calls[0]).toBe('search heading:"11. Of Ropes and Knots" 8');
+    expect(calls[0]).toBe('search heading:"11 Of Ropes and Knots" 8');
     list = { total: 0, results: [] };
     expect(await failure(() => shelf.read({ resource: "olives", section: "Chapter 4" }))).toMatchObject({ code: "no_section", choices: [{ section: "Contents" }, { section: "Part One: Shore" }, { section: "Chapter 1: Nets" }, {}, {}, {}] });
+  });
+  it("verifies the parent of a nested numbered chapter when its search is incomplete", async () => {
+    headings = [{ title: "Part One: Shore", level: 0 }, { title: "Chapter 9: Oars, Tides, and Nets (A. Sailor)", level: 1 }];
+    const search: LibraryDeps["reader"]["search"] = async (query) => ({
+      query, scope: ALL_BOOKS, endVerified: false, link: "", tidied: true, unread: 0, joined: true, total: 1,
+      results: [result(1, "PLAIN", "Chapter 9: Oars, Tides, and Nets")],
+    });
+    texts.result = { above: ["Part One: Shore"] };
+    expect(await library({ search }).read({ resource: "olives", section: "Chapter 9" })).toMatchObject({ within: "Part One: Shore" });
+    texts.result = { above: ["Part Two: Sea"] };
+    expect(await failure(() => library({ search }).read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({ code: "wrong_place" });
   });
   it("does not take a number inside a heading for that of the part", async () => {
     headings = [{ title: "Part 2: Storms (1:3–2:21)", level: 0 }, { title: "Part 3: Calm (3:1–4:31)", level: 0 }];
@@ -429,7 +452,7 @@ describe("reading", () => {
     const search = async (query: string) => { calls.push(query); return { query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 0, joined: true, total: 1, results: query.includes("Nine") ? [] : [result(1, "PLAIN", "Oars")] }; };
     texts.result = { above: ["Chapter Nine"] };
     await library({ search }).read({ resource: "olives", section: "Chapter 9" });
-    expect(calls.slice(1)).toEqual(['heading:"Chapter Nine Oars"', 'heading:"Oars"', 'result 1 of heading:"Oars" whole']);
+    expect(calls.slice(1)).toEqual(['heading:"Chapter Nine Oars"', 'heading:Oars', 'result 1 of heading:Oars whole']);
   });
   it("lets the assistant choose when several headings fit, and searches when there is no list", async () => {
     headings = [{ title: "Of Oars", level: 0 }, { title: "Oars Again", level: 0 }];
@@ -438,7 +461,7 @@ describe("reading", () => {
     const none = async () => { calls.push("headings"); throw new Stop("not_read", "Logos did not answer"); };
     calls.length = 0;
     expect(await library({ headings: none }).read({ resource: "olives", section: "oars" })).toMatchObject({ kind: "source_text" });
-    expect(calls).toEqual(["headings", "headings", 'search heading:"oars" AND (olives OR bread) 8', 'result 1 of heading:"oars" AND (olives OR bread) whole']);
+    expect(calls).toEqual(["headings", "headings", 'search heading:oars AND (olives OR bread) 8', 'result 1 of heading:oars AND (olives OR bread) whole']);
   });
   it("tells the headings that every chapter has apart by their pages", async () => {
     headings = [{ title: "Chapter 1: Nets", level: 0 }];
