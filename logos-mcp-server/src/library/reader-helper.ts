@@ -364,7 +364,10 @@ case "headings":
     if Date() > until { complete = false; break }
     guard let triangle = inside(row, "AXDisclosureTriangle"), attribute(triangle, "AXValue") as? Int != 1 else { continue }
     requireActiveClient()
-    if pressed(triangle) { pause(0.05) }
+    let before = sections(window).count
+    guard pressed(triangle), wait(min(1.5, max(0, until.timeIntervalSinceNow)), {
+      attribute(triangle, "AXValue") as? Int == 1 && sections(window).count > before ? true : nil
+    }) != nil else { complete = false; continue }
   }
   pause(0.2)
   var headings: [[String: Any]] = []
@@ -406,7 +409,8 @@ case "back":
   requireWindow()
   takeKeys()
   shortcut(33)
-  answer(["outcome": "done", "detail": ""])
+  // Logos does not expose a reliable location for the active book panel here.
+  answer(["outcome": "done", "detail": "", "positionVerified": false])
 
 default:
   fail("unknown command")

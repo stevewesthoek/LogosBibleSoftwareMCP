@@ -220,6 +220,11 @@ describe("reading a book", () => {
     expect(await code(() => reader.read("LLS:TEST", PASSAGE))).toBe(expected);
     expect(steps.at(-1)).toBe(`close ${TABS}`);
   });
+  it("discloses a reused tab whose Back action did not verify its location", async () => {
+    const { reader, steps } = fakeLogos({ newTab: false, answers: { back: [{ outcome: "done", detail: "", positionVerified: false }] } });
+    expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
+    expect(steps.at(-1)).toBe(`close ${TABS}`);
+  });
   it("says so when it could not tidy up, and still closes what it can", async () => {
     const { reader, steps } = fakeLogos({ newTab: false, answers: { back: [{ outcome: "not_done", detail: "the Logos window does not take keys" }] } });
     expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);

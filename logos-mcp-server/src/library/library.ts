@@ -501,15 +501,27 @@ export class Library {
   /** A chapter or section by its heading, which Logos finds in all books at once. */
   private async readSection(book: FoundBook, heading: string): Promise<Section> {
     const path = heading.split(/\s+[>›]\s+/).map((part) => part.trim()).filter(Boolean);
-    if (path.length > 1) return this.readPart(book, path);
+    let tidied = true;
+    const track = ({ tidied: restored }: { tidied?: boolean }) => { if (restored === false) tidied = false; };
+    try {
+      const text = path.length > 1 ? await this.readPart(book, path, track) : await this.readHeading(book, heading, track);
+      return { ...text, tidied: tidied && text.tidied };
+    } catch (error) {
+      if (!tidied && error instanceof Stop) error.message += " The original Logos position or window state could not be verified.";
+      throw error;
+    }
+  }
+
+  private async readHeading(book: FoundBook, heading: string, track: (visit: { tidied?: boolean }) => void): Promise<Section> {
     const words = queryWords(heading);
     if (!/[\p{L}\p{N}]/u.test(words)) throw new Stop("unclear_place", "Give the heading of the chapter or section, or a few words of it.");
     // “Chapter 9” or “Introduction” is a heading of many books, so a search finds those of others first. The book itself knows what it calls it.
     const short = words.split(" ").length < 3;
     const numbered = /^(?:(?:chapter|part) )?\d+$/.test(inFigures(heading));
-    let found = short ? null : await this.findHeading(book, words), listed: Headings = { list: [], complete: false }, only = false, resolvedHeading = "", catalogParent = "";
+    let found = short ? null : await this.findHeading(book, words, [], track), listed: Headings = { list: [], complete: false }, only = false, resolvedHeading = "", catalogParent = "";
     if (!found?.own.length) {
       listed = await this.headingsOf(book);
+      track(listed);
       const fitting = headingsLike(words, listed.list), paths = fitting.map((one) => pathOf(one, listed.list));
       // Chapters can share a heading. With the chapter in front, each has a name of its own.
       const names = new Set(fitting.map(({ title }) => title)).size === fitting.length ? fitting.map(({ title }) => title) : paths;
@@ -517,19 +529,19 @@ export class Library {
       if (fitting.length) {
         // The list of headings can add the author of a chapter, which the page has apart.
         const title = fitting[0].title.replace(/ *\([^)]*\)$/, "") || fitting[0].title, rest = title.split(/: (.+)/)[1];
-        found = await this.findHeading(book, title);
+        found = await this.findHeading(book, title, [], track);
         // The book itself can print “Chapter 9” on a line of its own.
-        if (!found.own.length && rest) found = await this.findHeading(book, rest);
+        if (!found.own.length && rest) found = await this.findHeading(book, rest, [], track);
         if (found.own.length) resolvedHeading = title;
         const selected = fitting[0];
         if (numbered && selected.level === 1) {
-          catalogParent = listed.list.slice(0, listed.list.indexOf(selected)).findLast(({ level }) => level === 0)?.title ?? "";
+          catalogParent = listed.list.slice(0, listed.list.indexOf(selected)).reverse().find(({ level }) => level === 0)?.title ?? "";
         }
         only = listed.complete && fitting.length === 1 && (selected.level === 0 || Boolean(catalogParent));
       }
       // Many chapters have a “Conclusion”. With words from the title of the book, the search finds those of this book first.
-      if (!found?.own.length) found = await this.findHeading(book, words, telling(book.title));
-      if (!found.own.length && short && !fitting.length) found = await this.findHeading(book, words);
+      if (!found?.own.length) found = await this.findHeading(book, words, telling(book.title), track);
+      if (!found.own.length && short && !fitting.length) found = await this.findHeading(book, words, [], track);
     }
     const { list, own } = found!, id = this.keepSearch(list.query, own, new Set([book.resourceId]));
     const choice = (results: SearchResult[]) => results.sort((a, b) => pageOf(a) - pageOf(b)).slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) }));
@@ -561,12 +573,12 @@ export class Library {
   }
 
   /** A part under a chapter or article. Other chapters can have the same heading, so what counts is what the book itself says that the part is under. */
-  private async readPart(book: FoundBook, path: string[]): Promise<Section> {
+  private async readPart(book: FoundBook, path: string[], track: (visit: { tidied?: boolean }) => void): Promise<Section> {
     const name = path[path.length - 1], parents = path.slice(0, -1), parent = parents[parents.length - 1];
-    let found = await this.findHeading(book, name, [...telling(book.title), ...(/\d|^(?:chapter|part) /i.test(parent) ? [] : telling(parent))]);
-    if (!found.own.length) found = await this.findHeading(book, name);
+    let found = await this.findHeading(book, name, [...telling(book.title), ...(/\d|^(?:chapter|part) /i.test(parent) ? [] : telling(parent))], track);
+    if (!found.own.length) found = await this.findHeading(book, name, [], track);
     const { list, own } = found, fitting = own.filter((result) => isHeading(result.heading, name));
-    const id = this.keepSearch(list.query, fitting, new Set([book.resourceId])), from = fitting.length > 1 ? await this.startOf(book, parent) : 0;
+    const id = this.keepSearch(list.query, fitting, new Set([book.resourceId])), from = fitting.length > 1 ? await this.startOf(book, parent, track) : 0;
     const after = (result: SearchResult) => (pageOf(result) >= from ? 0 : 1);
     fitting.sort((a, b) => after(a) - after(b) || pageOf(a) - pageOf(b));
     const matched: ResultText[] = [];
@@ -576,38 +588,43 @@ export class Library {
       // the deadline. The response still discloses incomplete disambiguation.
       const call = this.calls.getStore();
       if (matched.length && call && call.until - this.deps.now() < CHECK_ANOTHER_PART_MS) break;
-      checked++;
       const text = await this.readResult(`${id}-${result.rank}`, true, { part: true }).catch((error) => {
         if (!(error instanceof Stop) || !["wrong_book", "wrong_place"].includes(error.code)) throw error;
         return null;
       });
       if (!text) continue;
-      if (text.resourceId !== book.resourceId || !text.above || !areAbove(parents, text.above) || !sameSectionHeading(text.section || text.text.split("\n")[0], name)) continue;
+      track(text);
+      if (text.resourceId !== book.resourceId || !text.above || !sameSectionHeading(text.section || text.text.split("\n")[0], name)) continue;
+      checked++;
+      if (!areAbove(parents, text.above)) continue;
       matched.push(text);
     }
     if (matched.length > 1) throw new Unclear("several_sections", `Several parts match “${path.join(PATH)}”. Give a page to select one.`, matched.map(({ place }) => ({ place })));
-    if (matched.length) return { ...matched[0], alone: checked === fitting.length && isWhole(list) };
+    if (matched.length) return { ...matched[0], alone: !list.query.includes(" AND ") && checked === fitting.length && isWhole(list) };
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
   }
 
   /** The page where a chapter starts, or 0 when that is not known. */
-  private async startOf(book: FoundBook, heading: string): Promise<number> {
-    const [title = heading] = headingsLike(heading, (await this.headingsOf(book)).list).map((one) => one.title.replace(/ *\([^)]*\)$/, "") || one.title);
+  private async startOf(book: FoundBook, heading: string, track: (visit: { tidied?: boolean }) => void): Promise<number> {
+    const headings = await this.headingsOf(book);
+    track(headings);
+    const [title = heading] = headingsLike(heading, headings.list).map((one) => one.title.replace(/ *\([^)]*\)$/, "") || one.title);
     // The book itself can print “Chapter 9” on a line of its own.
     for (const name of [title, title.split(/: (.+)/)[1]]) {
-      const page = name ? pageOf((await this.findHeading(book, name)).own[0] ?? { places: [] }) : 0;
+      const page = name ? pageOf((await this.findHeading(book, name, [], track)).own[0] ?? { places: [] }) : 0;
       if (page) return page;
     }
     return 0;
   }
 
   /** @param near - Words of which one has to be close by. They bring the results of this book to the front. */
-  private async findHeading(book: FoundBook, heading: string, near: string[] = []): Promise<{ list: LibrarySearch; own: SearchResult[] }> {
+  private async findHeading(book: FoundBook, heading: string, near: string[], track: (visit: { tidied?: boolean }) => void): Promise<{ list: LibrarySearch; own: SearchResult[] }> {
     const words = [...new Set(near)], label = queryWords(heading);
     // Logos stores a quoted single word as an unquoted operand. Send that form
     // directly so the exact query can be verified in both the panel and history.
     const operand = /^[\p{L}\p{N}]+$/u.test(label) && !/^(?:AND|OR|NOT)$/i.test(label) ? label : `"${label}"`;
     const list = await this.listed(`heading:${operand}${words.length ? ` AND ${words.length > 1 ? `(${words.join(" OR ")})` : words[0]}` : ""}`, FILTERED_SCREENS);
+    track(list);
     return { list, own: list.results.filter((result) => (result.resourceId !== null ? result.resourceId === book.resourceId : result.candidates.includes(book.resourceId))) };
   }
 
@@ -634,7 +651,7 @@ export class Library {
     if (kept) return kept;
     try {
       const list = await this.work(() => this.again(() => this.deps.reader.headings(book.resourceId, this.visitGuard())));
-      if (list.complete) this.headings.set(book.resourceId, list);
+      if (list.complete) this.headings.set(book.resourceId, { ...list, tidied: true });
       trim(this.headings, KEPT_TEXTS);
       return list;
     } catch (error) {

@@ -84,7 +84,7 @@ export interface ReadText extends PageText {
 
 /** A heading of a book. Level 0 is the highest. */
 export interface Heading { title: string; level: number }
-export interface Headings { list: Heading[]; /** False when there was no time for all of them. */ complete: boolean }
+export interface Headings { list: Heading[]; /** False when there was no time for all of them. */ complete: boolean; tidied?: boolean }
 
 export interface LibrarySearch extends ResultList {
   query: string;
@@ -178,13 +178,13 @@ export class LibraryReader {
     const book = this.deps.library().get(resourceId);
     if (!book) throw new Stop("unknown_book", "This book is not in the Logos library.");
     return this.exclusively(async () => {
-      const { value } = await this.visit(`logosres:${encodeURIComponent(resourceId)}`, [{ kind: "resource", resourceId }], async (left) => {
+      const { value, tidied } = await this.visit(`logosres:${encodeURIComponent(resourceId)}`, [{ kind: "resource", resourceId }], async (left) => {
         beforeOpen?.();
         // The list does not name its book. The history does, or else the citation under the text does. A book that was open already has no new line in the history.
         if (!left.moved && !this.identify(this.assembled(await this.step("read", { scope: "section", pages: "1" }), { bible: false }), resourceId, this.deps.library(), left)) throw new Stop("wrong_book", `The headings that Logos showed are not certainly from “${book.title}”.`);
         return this.step("headings");
       }, beforeOpen);
-      return { list: (value.headings as Heading[]).map(({ title, level }) => ({ title: unmarked(title), level })).filter(({ title }) => title), complete: value.complete === true };
+      return { list: (value.headings as Heading[]).map(({ title, level }) => ({ title: unmarked(title), level })).filter(({ title }) => title), complete: value.complete === true, tidied };
     });
   }
 
@@ -458,7 +458,10 @@ export class LibraryReader {
         const tab = await this.step("tab", { tabs: left.tabs });
         if (Number(tab.added) !== 0 || tab.unchanged === false) { complete = false; return; }
         // The owner's own tab goes back to where it was. Logos can be late to say that it went to another place.
-        if (left.moved || (!left.there && (await left.look()))) await this.step("back");
+        if (left.moved || (!left.there && (await left.look()))) {
+          const restored = await this.step("back");
+          if (restored.positionVerified === false) complete = false;
+        }
         else if (!left.there) complete = false;
       },
       async () => {
@@ -634,7 +637,9 @@ export function createReader(dir: string): LibraryReader {
       const before = snapshotHistory(target);
       return async (later) => {
         const { status } = await waitForHistoryVisit(target, before, { timeoutMs: later ? 0 : before?.alreadyShowing ? 800 : HISTORY_WAIT_MS, intervalMs: 100 });
-        return status === "already_open" ? "there" : status === "confirmed";
+        // Logos can switch to another existing tab without writing history.
+        // The last stored location cannot prove what was active before the link.
+        return status === "confirmed";
       };
     },
     library: () => new Map(findBooks({ limit: 100_000 }).map((book) => [book.resourceId, { title: book.title, type: book.type, authors: book.authors, headword: Boolean(book.opensAt.headword.length) }])),

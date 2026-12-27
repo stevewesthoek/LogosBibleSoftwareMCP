@@ -234,6 +234,18 @@ describe("parts of a chapter", () => {
     expect(answer).toMatchObject({ text: "Conclusion 1.", within: "Chapter 9: Salt", uncertain: [expect.stringContaining("another part")] });
     expect(calls.filter((call) => call.startsWith("part"))).toEqual(["part 1"]);
   });
+  it("discloses incomplete disambiguation when one competing hit could not be verified", async () => {
+    const mine = shelf({ 1: ["Chapter 9: Salt"], 2: ["Chapter 9: Salt"], 3: ["Chapter 10: Fish"] });
+    const { reader } = (mine as unknown as { deps: LibraryDeps }).deps;
+    const read = reader.readResult;
+    reader.readResult = async (...args) => {
+      if (args[1].rank === 2) throw new Stop("wrong_place", "The preview did not verify the heading.");
+      return read(...args);
+    };
+    expect(await mine.read({ resource: "olives", section: "Chapter 9 > Conclusion" })).toMatchObject({
+      text: "Conclusion 1.", uncertain: [expect.stringContaining("another part")],
+    });
+  });
   it("refuses, with the parts of that name, when none is certainly under it", async () => {
     for (const above of [{ 1: ["Chapter 8: Oil"], 2: ["Chapter 19: Salt"], 3: ["Chapter 10: Fish"] }, { 1: null, 2: null, 3: null }]) {
       expect(await failure(() => shelf(above).read({ resource: "olives", section: "Chapter 9 > Conclusion" }))).toMatchObject({ code: "no_section", choices: [{ heading: "Conclusion" }, {}, {}] });
@@ -440,6 +452,12 @@ describe("reading", () => {
     expect(await library({ search }).read({ resource: "olives", section: "Chapter 9" })).toMatchObject({ within: "Part One: Shore" });
     texts.result = { above: ["Part Two: Sea"] };
     expect(await failure(() => library({ search }).read({ resource: "olives", section: "Chapter 9" }))).toMatchObject({ code: "wrong_place" });
+  });
+  it("discloses an unverified cleanup from the chapter catalogue even when the final read tidies", async () => {
+    list = { total: 1, results: [result(1, "PLAIN", "Chapter 9: Salt")] };
+    const catalogue = [{ title: "Chapter 9: Salt", level: 0 }];
+    const shelf = library({ headings: async () => ({ list: catalogue, complete: true, tidied: false }) });
+    expect(await shelf.read({ resource: "olives", section: "Chapter 9" })).toHaveProperty("notice");
   });
   it("does not take a number inside a heading for that of the part", async () => {
     headings = [{ title: "Part 2: Storms (1:3–2:21)", level: 0 }, { title: "Part 3: Calm (3:1–4:31)", level: 0 }];
