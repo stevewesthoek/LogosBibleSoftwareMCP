@@ -49,6 +49,34 @@ describe("Bible text", () => {
     expect(found.verses).toEqual([{ chapter: 4, verse: 1, text: "In a garden, 40 trees stood." }, { chapter: 4, verse: 2, text: "The LORD saw 3 of them." }]);
     expect(found.uncertain).toEqual([]);
   });
+  it("tells notes from the text, also when they are longer than the text", () => {
+    const notes: Lines = [[["a ", 7.5], ["See the long note on gardens, and all that was said of them there.", 10.5]], [["b ", 7.5], ["Or trees, as older books have it in more places than one can count.", 10.5]]];
+    const found = bible([[["1 ", 9], ["In ", 12], ["a", 8.5], ["a garden stood ", 12], ["b", 8.5], ["oaks.", 12]], ...notes], { chapter: 4 });
+    expect(found.verses).toEqual([{ chapter: 4, verse: 1, text: "In a garden stood oaks." }]);
+    expect(found.notes.join(" ")).toMatch(/^a See .* there\. b Or trees/);
+    // In another book, a number needs more text above it, because verses under a heading have numbers too.
+    const plain = "Of gardens much was written in the old days, and little of it is still read by anyone now.";
+    expect(book([[[plain, 12], ["1", 8.5]], ...notes.map((line, i): Lines[number] => (i ? line : [["1 ", 7.5], line[1]]))])).toMatchObject({ text: `${plain}¹`, notes: [expect.stringMatching(/^1 See/)] });
+  });
+  it("does not count the marks of notes as verses, however many there are", () => {
+    const mark = (n: number): Lines[number][number] => [String(n), 9, "Serif-Italic"];
+    const lines: Lines = [[["1 ", 9, "Serif-Bold"], ["First ", 12], mark(1), ["words ", 12], mark(2), ["here.", 12]], [["2 ", 9, "Serif-Bold"], ["Second ", 12], mark(3), ["words.", 12]]];
+    const notes: Lines = [1, 2, 3].map((n) => [[`${n} `, 8, "Serif-Italic"], ["Or so", 10.5]]);
+    const found = bible([...lines, ...notes], { chapter: 4 });
+    expect(found.verses).toEqual([{ chapter: 4, verse: 1, text: "First words here." }, { chapter: 4, verse: 2, text: "Second words." }]);
+    expect(found.notes.join(" ")).toBe("1 Or so 2 Or so 3 Or so");
+    // Where both look the same, the numbers of the verses still count.
+    const alike = bible([...lines.map((line) => line.map(([text, size]): Lines[number][number] => [text, size]).filter(([text]) => !/^\d$/.test(text))), [["1 ", 8], ["Or so", 10.5]]], { chapter: 4 });
+    expect(alike.verses.map((v) => v.verse)).toEqual([1, 2]);
+  });
+  it("never takes the text under a larger heading for its notes", () => {
+    const verses: Lines = [[["1 ", 8], ["First words of a verse that is long enough.", 12]], [["2 ", 8], ["Second words of a verse that is long enough.", 12]]];
+    for (const heading of [[["A garden", 14]], [["A garden", 14], ["1", 9]], [["A garden", 14], ["a", 9]]] as Lines) {
+      const found = bible([heading, ...verses], { chapter: 4 });
+      expect(found.verses.map((v) => v.text)).toEqual(["First words of a verse that is long enough.", "Second words of a verse that is long enough."]);
+      expect(found.notes).toEqual([]);
+    }
+  });
   it("keeps words in small capitals", () => {
     expect(bible([[["1 ", 9], ["The L", 12], ["ORD", 9], [" is good.", 12]]]).verses[0].text).toBe("The LORD is good.");
   });

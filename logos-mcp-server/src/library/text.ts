@@ -218,6 +218,26 @@ function runsOn(row: Line, next: Line, edge: number, longest: number): boolean {
   return say(row.letters).trim().length + 1 + (say(next.letters).trim().split(" ")[0]?.length ?? 0) > longest * 0.9;
 }
 
+/**
+ * The size of the text, when its footnotes are longer than the text itself. Then most letters are those of the notes.
+ * A larger heading above a text looks the same, so the first note has to start with a mark that is in the larger text too.
+ */
+function sizeAboveNotes(pages: Line[][]): number | null {
+  const common = mainSize(pages.flat().flatMap((row) => row.letters));
+  for (const rows of pages) {
+    let from = rows.length;
+    while (from > 0 && Math.abs(mainSize(rows[from - 1].letters) - common) < 0.2) from--;
+    if (!from || from === rows.length) continue;
+    const above = rows.slice(0, from).flatMap((row) => row.letters), size = mainSize(above), first = rows[from].letters;
+    if (common < size * 0.7 || common > size * 0.94) continue;
+    const mark = say(first.slice(0, Math.max(0, first.findIndex((l) => l.size >= common * 0.9)))).trim();
+    const marks = above.map((l) => (small(l, size) ? l.c : " ")).join("").split(/\s+/);
+    // The first verse under a heading can start with a small number as well.
+    if (mark && marks.includes(mark) && (!/\d/.test(mark) || above.length >= 60)) return size;
+  }
+  return null;
+}
+
 const SUPER: Record<string, string> = Object.fromEntries([..."0123456789"].map((c, i) => [c, "⁰¹²³⁴⁵⁶⁷⁸⁹"[i]]));
 const small = (l: Letter, size: number) => l.size > 0 && l.size <= size * 0.78;
 
@@ -251,7 +271,7 @@ export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
   }
   if (citations.size !== 1) throw new Error("the pages are not from one book");
 
-  const size = mainSize(pages.flat().flatMap((row) => row.letters));
+  const size = sizeAboveNotes(pages) ?? mainSize(pages.flat().flatMap((row) => row.letters));
   const isNote = (row: Line) => { const own = mainSize(row.letters); return own >= size * 0.7 && own <= size * 0.94; };
   const texts: Line[][] = [], notes: Line[][] = [];
   for (const rows of pages) {
@@ -291,8 +311,8 @@ export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
   // Greek editions set some commas and dots apart from their word, and even on the next line.
   const clean = (text: string) => apart(text).normalize("NFC").replace(/([\u0370-\u03ff\u1f00-\u1fff])\s+(?=[.,;\u00b7\u0387\u02bc](?:\s|$))/g, "$1").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
 
-  const all = join(texts);
-  const verses = !options.bible ? null : options.within !== undefined ? splitSection(all, size, options.within) : splitVerses(all, size, options.chapter ?? 1, options.verse ?? 1);
+  const all = join(texts), marks = options.bible ? versesOnly(marksIn(all, size), notes.flat()) : [];
+  const verses = !options.bible ? null : options.within !== undefined ? splitSection(all, size, marks, options.within) : splitVerses(all, size, marks, options.chapter ?? 1, options.verse ?? 1);
   /** Small raised letters: marks of notes in a Bible, and otherwise part of the text, such as in 𝔓⁴⁶. */
   const plain = (list: Letter[], bible: boolean) => {
     let out = "";
@@ -359,12 +379,19 @@ function marksIn(all: Letter[], size: number): Mark[] {
   return found;
 }
 
+/** Leaves out the numbers that look like those in front of the notes, if others can be the verses. There can be more notes than verses. */
+function versesOnly(found: Mark[], notes: Line[]): Mark[] {
+  const fonts = new Set(notes.filter(({ letters: [first] }) => /\d/.test(first.c)).map(({ letters: [first] }) => first.font));
+  const others = found.filter((mark) => !fonts.has(mark.look.replace(/^\d+ /, "")));
+  return others.some(({ look }) => look && look !== ANY) ? others : found;
+}
+
 /**
  * Cuts a section or a page of a Bible at its verse numbers. Nothing says where it starts, so its own numbers have to: they must
  * count on from the first one to the verse that is known to be in it, or name the chapter themselves. Null when they do not.
  */
-function splitSection(all: Letter[], size: number, within: { chapter: number; verse: number } | null): Verse[] | null {
-  const found = marksIn(all, size), starts = new Map<string, { chapter: number; verse: number; named: boolean }>();
+function splitSection(all: Letter[], size: number, found: Mark[], within: { chapter: number; verse: number } | null): Verse[] | null {
+  const starts = new Map<string, { chapter: number; verse: number; named: boolean }>();
   for (const look of new Set(found.map((n) => n.look))) {
     const first = found.find((n) => n.look === look)!;
     // Some books print no number at the first verse of a chapter.
@@ -377,7 +404,7 @@ function splitSection(all: Letter[], size: number, within: { chapter: number; ve
       else if (next) add(next.chapter! - 1, true);
     }
   }
-  const lists = [...starts.values()].map(({ chapter, verse, named }) => ({ named, verses: splitVerses(all, size, chapter, verse) ?? [], chapter, verse }))
+  const lists = [...starts.values()].map(({ chapter, verse, named }) => ({ named, verses: splitVerses(all, size, found, chapter, verse) ?? [], chapter, verse }))
     .filter(({ verses: [first], chapter, verse }) => first?.chapter === chapter && first.verse === verse).sort((a, b) => b.verses.length - a.verses.length);
   const holds = ({ verses }: { verses: Verse[] }) => within !== null && verses.some((v) => v.chapter === within.chapter && v.verse === within.verse);
   // A long section is not read to its end, and then the known verse can be further on.
@@ -385,8 +412,7 @@ function splitSection(all: Letter[], size: number, within: { chapter: number; ve
 }
 
 /** Cuts Bible text at its verse numbers: numbers that look alike and count on from the first verse. Null when the book has none. */
-function splitVerses(all: Letter[], size: number, chapter: number, verse: number): Verse[] | null {
-  const found = marksIn(all, size);
+function splitVerses(all: Letter[], size: number, found: Mark[], chapter: number, verse: number): Verse[] | null {
   // Marks of notes are numbers too. The verses are the look that counts on for longest.
   const count = (look: string) => {
     const list: Mark[] = [];
