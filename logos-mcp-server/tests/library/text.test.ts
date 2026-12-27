@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mendSpaces, readings } from "../../src/library/bidi.js";
-import { assemble } from "../../src/library/text.js";
+import { assemble, gaps } from "../../src/library/text.js";
 import { sheet } from "./sheets.js";
 
 // All texts here are made up.
@@ -133,6 +133,88 @@ describe("Bible text", () => {
     const found = bible([[["Jesus wept.", 12]]], { chapter: 11, verse: 35 });
     expect(found.verses).toEqual([]);
     expect(found.uncertain).toHaveLength(1);
+  });
+});
+
+describe("small print at the foot of a page", () => {
+  const body: Lines[number] = [["The text of a page about gardens, long enough to be the text.", 12]];
+  const quoted: Lines[number] = [["A quoted saying about an old wall.", 10]];
+  const note: Lines[number] = [["1 ", 7], ["A note on walls.", 10]];
+  const marked: Lines[number] = [["The text of a page about gardens, long enough to be the text.", 12], ["1", 8]];
+  const full: Lines[number] = [["1 A note with a large number.", 10]];
+  const pages = (...list: Lines[]) => assemble(list.map((lines) => sheet(lines, CITATION)), { bible: false });
+  const rest = (words: string) => `These small lines above the footnotes of a page were taken for the rest of a note: “${words}…”.`;
+
+  it("keeps a quotation above the footnotes in the text", () => {
+    const found = book([body, quoted, note]);
+    expect(found.text).toContain("old wall.");
+    expect(found.notes).toEqual(["1 A note on walls."]);
+    expect(found.uncertain).toEqual([]);
+  });
+  it("says so when such lines can be the rest of a note", () => {
+    for (const second of [[body, quoted, note], [body, quoted]] as Lines[]) {
+      const found = pages([marked, note], second);
+      expect(found.notes.join(" ")).toContain("A quoted saying about an old wall.");
+      expect(found.uncertain).toEqual([rest("A quoted saying about an old wall.")]);
+    }
+    const long = "Words of a long note that goes on and on, far beyond the eighty letters that are shown of it.";
+    expect(pages([marked, note], [body, [[long, 10]]]).uncertain).toEqual([rest(long.slice(0, 80))]);
+  });
+  it("knows notes with large numbers by the marks in the text", () => {
+    expect(book([marked, full])).toMatchObject({ notes: ["1 A note with a large number."], uncertain: [] });
+  });
+  it("leaves them in the text without such a mark, and says so", () => {
+    const found = book([body, full]);
+    expect(found.notes).toEqual([]);
+    expect(found.text).toContain("large number.");
+    expect(found.uncertain).toEqual(["Small lines at the foot of a page can be footnotes: “1 A note with a large number.…”."]);
+  });
+  it("knows them when they are longer than the text", () => {
+    const long: Lines = [1, 2].map((n) => [[`${n} A note that says much more of the garden than the text ever did.`, 10]]);
+    const text = "A text about a garden, which is long enough to stand above its notes.";
+    const found = book([[[text, 12], ["1", 8]], ...long]);
+    expect(found.text).toBe(`${text}¹`);
+    expect(found.notes.join(" ")).toMatch(/^1 A note .* 2 A note/);
+  });
+  it("does not take a large number of a note for the look of the verses", () => {
+    const found = bible([[["3:1 ", 12, "Serif-Bold"], ["First words of the text.", 12]], [["2 ", 9], ["Second words", 12], ["1", 8]], [["3 ", 9], ["Third words of the text.", 12]], full], { chapter: 3 });
+    expect(found.verses.map((v) => v.verse)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("verses that are printed together", () => {
+  const verse = (number: string, size = 9): Lines[number] => [[`${number} `, size], ["Some words.", 12]];
+  const numbers = (found: ReturnType<typeof bible>) => found.verses.map((v) => [v.chapter, v.verse, v.to]);
+
+  it.each(["2-3", "2–3"])("are one entry: %s", (number) => {
+    const found = bible([verse("1"), verse(number), verse("4")], { chapter: 5 });
+    expect(numbers(found)).toEqual([[5, 1, undefined], [5, 2, 3], [5, 4, undefined]]);
+    expect(found.verses[1].text).toBe("Some words.");
+    expect(found.verses[0]).not.toHaveProperty("to");
+    expect(found.text).toBe("1\u00a0Some words.\n2–3\u00a0Some words.\n4\u00a0Some words.");
+    expect(gaps(found.verses)).toEqual([]);
+  });
+  it("can name their chapter, and be where the text starts", () => {
+    expect(numbers(bible([verse("5:2–3"), verse("4")], { chapter: 5, verse: 2 }))).toEqual([[5, 2, 3], [5, 4, undefined]]);
+    expect(numbers(bible([verse("2–3"), verse("4")], { chapter: 5, verse: 3 }))).toEqual([[5, 2, 3], [5, 4, undefined]]);
+    expect(numbers(bible([verse("5:1–2", 9), verse("3")], { chapter: 5 }))).toEqual([[5, 1, 2], [5, 3, undefined]]);
+    expect(numbers(bible([verse("2–3")], { chapter: 5 }))).toEqual([[5, 2, 3]]);
+  });
+  it("are found in a section", () => {
+    const section = (within: { chapter: number; verse: number } | null, ...lines: Lines) => numbers(assemble([sheet(lines, CITATION)], { bible: true, within }));
+    expect(section({ chapter: 8, verse: 29 }, verse("28–29"), verse("30"))).toEqual([[8, 28, 29], [8, 30, undefined]]);
+    expect(section(null, verse("8:2–3"), verse("4"), verse("5"))).toEqual([[8, 2, 3], [8, 4, undefined], [8, 5, undefined]]);
+  });
+  it("are known at the start of a line in a book that prints numbers like the text", () => {
+    expect(numbers(bible([verse("1", 12), verse("2–3", 12), verse("4", 12)], { chapter: 5 }))).toEqual([[5, 1, undefined], [5, 2, 3], [5, 4, undefined]]);
+  });
+  it("are not made of a reference", () => {
+    const found = bible([[["1 ", 9], ["Words (see ", 12], ["2–30", 9], [") here.", 12]], verse("2"), verse("3")], { chapter: 5 });
+    expect(found.verses.map((v) => v.to)).not.toContain(30);
+  });
+  it("leave a gap only where a number is missing", () => {
+    const at = (chapter: number, verse: number, to?: number) => ({ chapter, verse, to, text: "" });
+    expect(gaps([at(1, 1, 2), at(1, 3), at(1, 5), at(2, 2)])).toEqual(["This book gives no number to the verse before 1:5."]);
   });
 });
 
