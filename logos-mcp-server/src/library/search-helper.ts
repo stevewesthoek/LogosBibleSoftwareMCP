@@ -169,16 +169,19 @@ case "results", "choose":
     let before = places(closeButtons()), spot = CGPoint(x: list.minX + 40, y: list.minY + from)
     // The first click can be spent on waking the list.
     for _ in 0..<2 {
-      requireFront()
+      requireCurrentCall()
       guard let window = windowAt(spot) else { break }
       send(.mouseMoved, spot, to: window); pause(0.1)
+      requireCurrentCall()
       send(.leftMouseDown, spot, to: window); pause(0.03)
       send(.leftMouseUp, spot, to: window)
       if wait(2.5, { closeButtons().count > before.count ? true : nil }) != nil { break }
     }
-    answer(["outcome": "done", "detail": "", "tabs": before.joined(separator: ";"), "epoch": initialInput])
+    answer(["outcome": "done", "detail": "", "tabs": before.joined(separator: ";")])
   }
-  answer(["outcome": "done", "detail": "", "scope": scope, "mode": mode, "pages": pages])
+  // An absent or unreadable scrollbar is not evidence that the whole list fits.
+  let endVerified = part?.thumb().map { $0.top + $0.size >= list.height - 4 } ?? false
+  answer(["outcome": "done", "detail": "", "scope": scope, "mode": mode, "pages": pages, "endVerified": endVerified])
 
 default:
   fail("unknown command")

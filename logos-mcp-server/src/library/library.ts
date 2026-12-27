@@ -5,7 +5,7 @@ import { Stop } from "../writer/types.js";
 import { findBooks, type BookQuery, type FoundBook } from "./books.js";
 import { countUse, readLibrarySettings, usedToday, type LibrarySettings } from "./limits.js";
 import { bookLink, type BookPlace } from "./places.js";
-import { createReader, type Heading, type Headings, type LibraryReader, type LibrarySearch, type ReadText, type ResultText } from "./reader.js";
+import { createReader, type Heading, type Headings, type LibraryReader, type LibrarySearch, type ReadText, type ResultText, type VisitGuard } from "./reader.js";
 import { likeness, type SearchResult } from "./results.js";
 
 export interface LibraryDeps {
@@ -61,7 +61,7 @@ const solid = (text: string) => plain(text).replace(/ /g, "");
 const card = ({ title, authors, abbreviation, resourceId }: FoundBook) => ({ title, ...(abbreviation ? { abbreviation } : {}), ...(authors ? { authors } : {}), id: resourceId });
 
 /** Words that make a title another book than the one without them. */
-const OTHER_BOOK = new Set(["new", "revised", "updated", "study", "notes", "application", "interlinear", "reverse", "abridged", "concise", "compact", "expanded", "supplement", "companion", "workbook", "audio", "apocrypha", "apparatus", "apparatuses"]);
+const OTHER_BOOK = new Set(["new", "revised", "updated", "study", "notes", "application", "interlinear", "reverse", "abridged", "concise", "compact", "expanded", "supplement", "companion", "workbook", "concordance", "audio", "apocrypha", "apparatus", "apparatuses"]);
 const editionWord = (word: string) => OTHER_BOOK.has(word) || /^(?:(?:18|19|20)\d\d|edition)$/.test(word);
 
 /**
@@ -86,7 +86,7 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
   const ways: ((book: FoundBook) => boolean)[] = [
     (book) => book.resourceId.toLowerCase() === name.trim().toLowerCase(),
     (book) => (book.abbreviation !== "" && solid(book.abbreviation) === short) || plain(book.title) === wanted,
-    (book) => words.length === 1 && short.length > 2 && initials(book.title) === short,
+    (book) => !book.abbreviation && !missingEdition(book) && words.length === 1 && short.length > 2 && initials(book.title) === short,
     ...(abbreviated ? [] : [
       (book: FoundBook) => main(book.title) === wanted.replace(/^the /, "") && !missingEdition(book),
       // “The King James” is the King James Version, and not the New King James Version.
@@ -94,7 +94,8 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
       // Leaving words out is fine, but not those that make it another book, and nothing of the name of a translation.
       (book: FoundBook) => {
         const own = all(book), extra = plain(book.title).replace(/\bnew testament\b/g, "").split(" ").filter((word) => !words.includes(word));
-        return words.every((word) => own.includes(word)) && !missingEdition(book) && !(/^(?:version|bible|translation|testament)$/.test(words[words.length - 1]) && extra.some((word) => !["the", "holy", "a", "of"].includes(word) && !/\d/.test(word)));
+        const byAuthor = words.every((word) => plain(book.authors).split(" ").includes(word));
+        return !/^(?:Interlinear )?Bible$/.test(book.type) && words.every((word) => own.includes(word)) && !missingEdition(book) && (byAuthor || !extra.includes("commentary")) && !(/^(?:version|bible|translation|testament)$/.test(words[words.length - 1]) && extra.some((word) => !["the", "holy", "a", "of"].includes(word) && !/\d/.test(word)));
       },
     ]),
   ];
@@ -149,10 +150,10 @@ function isAbove(wanted: string, title: string): boolean {
   // “8:1–30 Assurance” is a passage, and not chapter 8 of the book.
   return mine !== undefined && !/^\d+:\d/.test(title) && kind === askedKind && its === mine && (!more || rest === more);
 }
-/** Whether all of these headings are above a part, in this order. */
+/** Whether this consecutive path ends at the part's immediate parent. */
 function areAbove(wanted: string[], above: string[]): boolean {
-  let at = 0;
-  return wanted.every((one) => { const found = above.slice(at).findIndex((title) => isAbove(one, title)); at += found + 1; return found >= 0; });
+  const offset = above.length - wanted.length;
+  return offset >= 0 && wanted.every((one, i) => isAbove(one, above[offset + i]));
 }
 /** Said when a list is longer than what is given of it. */
 const firstOf = (list: unknown[], most: number) => (list.length > most ? ` Only the first ${most} of ${list.length} are in choices.` : "");
@@ -167,7 +168,7 @@ export function cut(text: string, from: number, most: number): { text: string; t
 }
 
 const allBooks = (list: LibrarySearch) => ["All Books", "All Text", "All Passages"].every((label) => list.scope.includes(label));
-const isWhole = (list: LibrarySearch) => allBooks(list) && list.total !== null && list.results.length >= list.total && list.joined && !list.unread;
+const isWhole = (list: LibrarySearch) => allBooks(list) && list.endVerified === true && list.total !== null && list.results.length === list.total && list.joined && !list.unread;
 const resultsLeft = (total: number | null, shown: number) => (total === null ? "Logos did not give an exact count." : total > shown ? `Logos reported ${total - shown} more.` : "The complete list could not be verified.");
 const telling = (title: string) => [...new Set(plain(title.split(": ")[0]).match(/\p{L}{4,}/gu) ?? [])].sort((a, b) => b.length - a.length).slice(0, 2);
 const queryWords = (heading: string) => heading.replace(/["“”:]/g, " ").replace(/\s+/g, " ").trim();
@@ -442,8 +443,8 @@ export class Library {
   }
 
   private doubts(text: ReadText | ResultText): object {
-    const uncertain = text.uncertain.slice(0, 4).map((line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line));
-    if (text.uncertain.length > 4) uncertain.push(`And ${text.uncertain.length - 4} more.`);
+    const uncertain: string[] = [];
+    if (text.uncertain.length) uncertain.push(`Logos could not verify the wording, order or numbering in ${text.uncertain.length} part(s) of the preview.`);
     if ("matched" in text && !text.matched) uncertain.push("The words of the search result were not recognised in this text. Only the place says that it is this result.");
     if ("alone" in text && text.alone === false) uncertain.push("Not all headings of this book could be looked through, so another part can have the same heading. within says what this one is under.");
     return { ...(uncertain.length ? { uncertain } : {}), ...this.untidy(text.tidied) };
@@ -454,7 +455,7 @@ export class Library {
 
   private readPlace(book: FoundBook, place: BookPlace, whole: boolean): Promise<ReadText> {
     return this.keep(`${book.resourceId} ${whole} ${JSON.stringify(place)}`, async () => {
-      const read = () => this.deps.reader.read(book.resourceId, place, { scope: whole ? "section" : "place", beforeOpen: () => this.checkCanOpen() });
+      const read = () => this.deps.reader.read(book.resourceId, place, { scope: whole ? "section" : "place", beforeOpen: this.visitGuard() });
       try {
         return await this.again(read);
       } catch (error) {
@@ -471,7 +472,7 @@ export class Library {
     const wrongBook = () => new Stop("wrong_book", "This result could not be verified in the requested book or search scope. Search again, or give a page or passage of the book you want.");
     const candidates = found.resourceId ? [found.resourceId] : found.candidates;
     if ((book || search.allowed) && !candidates.some(allowed)) throw wrongBook();
-    const text = await this.keep(`result ${id}-${rank} ${whole} ${part}`, () => this.deps.reader.readResult(search.query, found, { goOn: () => this.hasTime() && !this.calls.getStore()?.signal?.aborted && !this.closed, beforeOpen: () => this.checkCanOpen(), ...(whole ? { scope: "section", ...(part ? { part } : {}) } : {}) })) as ResultText;
+    const text = await this.keep(`result ${id}-${rank} ${whole} ${part}`, () => this.deps.reader.readResult(search.query, found, { goOn: () => this.hasTime() && !this.calls.getStore()?.signal?.aborted && !this.closed, beforeOpen: this.visitGuard(), ...(whole ? { scope: "section", ...(part ? { part } : {}) } : {}) })) as ResultText;
     if (!allowed(text.resourceId)) throw wrongBook();
     return text;
   }
@@ -533,7 +534,7 @@ export class Library {
     const id = this.keepSearch(list.query, fitting, new Set([book.resourceId])), from = fitting.length > 1 ? await this.startOf(book, parent) : 0;
     const after = (result: SearchResult) => (pageOf(result) >= from ? 0 : 1);
     fitting.sort((a, b) => after(a) - after(b) || pageOf(a) - pageOf(b));
-    const direct: ResultText[] = [], deeper: ResultText[] = [];
+    const matched: ResultText[] = [];
     for (const result of fitting.slice(0, TRIES)) {
       const text = await this.readResult(`${id}-${result.rank}`, true, { part: true }).catch((error) => {
         if (!(error instanceof Stop) || error.code !== "wrong_book") throw error;
@@ -541,12 +542,10 @@ export class Library {
       });
       if (!text) continue;
       if (text.resourceId !== book.resourceId || !text.above || !areAbove(parents, text.above) || !isHeading(text.section || text.text.split("\n")[0], name)) continue;
-      // Directly under it is what was asked for. Deeper down, there can be another one.
-      (isAbove(parent, text.above[text.above.length - 1]) ? direct : deeper).push(text);
+      matched.push(text);
     }
-    const matched = direct.length ? direct : deeper;
     if (matched.length > 1) throw new Unclear("several_sections", `Several parts match “${path.join(PATH)}”. Give a page to select one.`, matched.map(({ place }) => ({ place })));
-    if (matched.length) return { ...matched[0], alone: Boolean(direct.length) && fitting.length <= TRIES && isWhole(list) };
+    if (matched.length) return { ...matched[0], alone: fitting.length <= TRIES && isWhole(list) };
     throw new Unclear("no_section", `No part “${name}” was found that is certainly under “${parents.join(PATH)}” in “${book.title}”. ${fitting.length ? `Parts with this heading are in choices. Read one with its result, and see in within what it is under.${firstOf(fitting, 2 * CHOICES)}` : "Use a heading as it is given in parts, or a page."}`, fitting.slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
   }
 
@@ -571,7 +570,7 @@ export class Library {
   private listed(query: string, screens: number): Promise<LibrarySearch> {
     const key = `${screens} ${query}`, kept = this.lists.get(key);
     if (kept && this.deps.now() - kept.at < LIST_KEPT_MS) return this.shared(kept.list, () => this.listed(query, screens));
-    const list = this.work(() => this.deps.reader.search(query, { screens, beforeOpen: () => this.checkCanOpen() }));
+    const list = this.work(() => this.deps.reader.search(query, { screens, beforeOpen: this.visitGuard() }));
     this.lists.delete(key);
     this.lists.set(key, { at: this.deps.now(), list });
     trim(this.lists, KEPT_SEARCHES);
@@ -589,7 +588,7 @@ export class Library {
     const kept = this.headings.get(book.resourceId);
     if (kept) return kept;
     try {
-      const list = await this.work(() => this.again(() => this.deps.reader.headings(book.resourceId, () => this.checkCanOpen())));
+      const list = await this.work(() => this.again(() => this.deps.reader.headings(book.resourceId, this.visitGuard())));
       if (list.complete) this.headings.set(book.resourceId, list);
       trim(this.headings, KEPT_TEXTS);
       return list;
@@ -629,6 +628,11 @@ export class Library {
 
   private hasTime(call = this.calls.getStore()): boolean {
     return !call || this.deps.now() <= call.until;
+  }
+
+  private visitGuard(): VisitGuard {
+    const call = this.calls.getStore();
+    return Object.assign(() => this.checkCanOpen(call), call);
   }
 
   private checkCanOpen(call = this.calls.getStore()): void {

@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from "async_hooks";
 import { spawn } from "child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
+import { tmpdir } from "os";
 import { typeLabel } from "../services/catalog-reader.js";
 import { buildSearchUrl, SEARCH_HISTORY_KIND } from "../services/logos-urls.js";
 import { snapshotHistory, waitForHistoryVisit } from "../services/study-data.js";
@@ -8,10 +10,11 @@ import type { HistoryTarget, ParsedReference } from "../types.js";
 import { withUiLock } from "../utils/ui-lock.js";
 import { acquireLock, READING_LOCK } from "../writer/journal.js";
 import { buildSwift } from "../writer/swift-build.js";
+import { readSettings } from "../writer/settings.js";
 import { Stop } from "../writer/types.js";
 import { findBooks } from "./books.js";
 import { bookLink, citesBook, citesOther, comesNext, coversPlace, isPlace, mayBeBook, parseShown, sameTitle, shownPlace, stopsEarly, tellsApart, type BookPlace } from "./places.js";
-import { READER_SOURCE } from "./reader-helper.js";
+import { OWNER_SOURCE, READER_SOURCE } from "./reader-helper.js";
 import { around, findSnippet, likeness, parseResults, type ResultList, type SearchResult, type SeenLine } from "./results.js";
 import { SEARCH_SOURCE } from "./search-helper.js";
 import { assemble, gaps, type PageText, type Sheet } from "./text.js";
@@ -33,14 +36,18 @@ export interface ReaderDeps {
   library: () => Map<string, LibraryBook>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  observeOwner?: () => Promise<OwnerMonitor>;
 }
+
+interface OwnerMonitor { marker: string; active: () => boolean; close: () => Promise<void> }
+export type VisitGuard = (() => void) & { until?: number; signal?: AbortSignal };
 
 export interface ReadOptions {
   /** The place itself, or the whole section that it is in. */
   scope?: "place" | "section";
   /** How many printed pages to read at most. */
   pages?: number;
-  beforeOpen?: () => void;
+  beforeOpen?: VisitGuard;
 }
 
 export interface ReadText extends PageText {
@@ -95,7 +102,7 @@ export interface ResultText extends ReadText {
 }
 
 /** Where Logos stood before something was opened, and what was opened. */
-interface Left { tabs: string; away: string; epoch: string; mine: string; moved: boolean; there: boolean; look: () => Promise<boolean> }
+interface Left { tabs: string; away: string; mine: string; moved: boolean; there: boolean; look: () => Promise<boolean> }
 /** A tab of the reader's that may still be open. */
 interface OpenTab { tabs: string; mine: string; away: string; at: number }
 
@@ -134,6 +141,7 @@ const isBible = (type: string) => /^(?:Interlinear )?Bible$/.test(typeLabel(type
  */
 export class LibraryReader {
   /** When macOS is ready to recognise text. */
+  private readonly visitContext = new AsyncLocalStorage<{ owner?: OwnerMonitor; guard?: VisitGuard; cancelled?: string }>();
   private ready: Promise<unknown> | null = null;
   constructor(private readonly deps: ReaderDeps) {}
 
@@ -158,7 +166,7 @@ export class LibraryReader {
    *
    * @throws Stop when the list cannot be read, or another book may have opened.
    */
-  headings(resourceId: string, beforeOpen?: () => void): Promise<Headings> {
+  headings(resourceId: string, beforeOpen?: VisitGuard): Promise<Headings> {
     const book = this.deps.library().get(resourceId);
     if (!book) throw new Stop("unknown_book", "This book is not in the Logos library.");
     return this.exclusively(async () => {
@@ -178,7 +186,7 @@ export class LibraryReader {
    * @param options.screens - How much of the list to read. One screen has about 6 results.
    * @throws Stop when the list cannot be read.
    */
-  search(query: string, options: { screens?: number; beforeOpen?: () => void } = {}): Promise<LibrarySearch> {
+  search(query: string, options: { screens?: number; beforeOpen?: VisitGuard } = {}): Promise<LibrarySearch> {
     const wanted = plainQuery(query), screens = Math.max(1, Math.min(options.screens ?? SCREENS, MOST_SCREENS));
     return this.prepared(async () => {
       const books = new Map([...this.deps.library()].map(([id, { title }]) => [id, title]));
@@ -188,7 +196,7 @@ export class LibraryReader {
         // Such a search can put text made by AI above the results. Nothing of that may pass for the owner's books.
         if (/smart/i.test(String(list.mode))) throw new Stop("smart_search", "The search panel of Logos is set to Smart. Set it to Precise, next to the search field, and try again.");
         if (!/precise/i.test(String(list.mode))) throw new Stop("search_mode_unknown", "The search mode could not be verified as Precise.");
-        return { query: wanted, scope: list.scope as string[], link, ...parseResults(list.pages as SeenLine[][], books), tidied };
+        return { query: wanted, scope: list.scope as string[], link, ...parseResults(list.pages as SeenLine[][], books, list.endVerified === true), tidied };
       });
     });
   }
@@ -199,7 +207,7 @@ export class LibraryReader {
    * @param query - The search that gave the result.
    * @throws Stop when the text cannot be read, or is not certainly from this book.
    */
-  async readResult(query: string, result: SearchResult, options: { scope?: "section"; /** A part below a chapter. It starts halfway a page, so the page itself does not lead to it. */ part?: boolean; /** Asked before each further visit to Logos. */ goOn?: () => boolean; beforeOpen?: () => void } = {}): Promise<ResultText> {
+  async readResult(query: string, result: SearchResult, options: { scope?: "section"; /** A part below a chapter. It starts halfway a page, so the page itself does not lead to it. */ part?: boolean; /** Asked before each further visit to Logos. */ goOn?: () => boolean; beforeOpen?: VisitGuard } = {}): Promise<ResultText> {
     const wanted = plainQuery(query), { goOn = () => true } = options, late = () => new Stop("no_time", "There was no time left to look further for this result. Ask again with the same result, or read its page.");
     let visited = false;
     if (result.resourceId && !options.part) {
@@ -231,7 +239,7 @@ export class LibraryReader {
   }
 
   /** Opens a result from the list, and reads the section that it is in. */
-  private async follow(query: string, result: SearchResult, pages: number, beforeOpen?: () => void): Promise<ReadText> {
+  private async follow(query: string, result: SearchResult, pages: number, beforeOpen?: VisitGuard): Promise<ReadText> {
     const library = this.deps.library(), books = result.candidates.filter((id) => library.has(id));
     if (!books.length) throw new Stop("unknown_book", `“${result.title}” is not certainly one of the books in the Logos library.`);
     const { screen, from, to, line } = result.at, link = buildSearchUrl(query, "books");
@@ -239,7 +247,7 @@ export class LibraryReader {
       const watches = books.map((resourceId) => this.deps.watch({ kind: "resource", resourceId }));
       beforeOpen?.();
       const chosen = await this.list("choose", { query, pages: String(screen + 1), from: String(from), to: String(to), line, heading: result.heading });
-      return this.within({ tabs: String(chosen.tabs), away: "", mine: "", epoch: String(chosen.epoch ?? "") }, async (later) => {
+      return this.within({ tabs: String(chosen.tabs), away: "", mine: "" }, async (later) => {
         const arrived = await Promise.all(watches.map((watch) => watch(later)));
         return { opened: books.filter((_, i) => arrived[i] === true), ...stateOf(arrived) };
       }, async (left, opened) => { beforeOpen?.(); return { left, opened, read: await this.step("read", { scope: "section", contents: "yes", pages: String(pages) }) }; });
@@ -296,23 +304,36 @@ export class LibraryReader {
   }
 
   /** Opens a link, works in what it opened, and leaves Logos as it was. */
-  private async visit<T>(link: string, targets: HistoryTarget[], work: (left: Left) => Promise<T>, beforeOpen?: () => void): Promise<{ value: T; tidied: boolean }> {
-    const { arrived, tabs, away, epoch, settled } = await this.patiently(async () => {
-      beforeOpen?.();
-      // Saved geometry cannot tell an abandoned tab from a new tab in the same slot.
-      const settled = !this.remembered().length;
-      const arrived = targets.map((target) => this.deps.watch(target));
-      beforeOpen?.();
-      const opened = await this.step("open", { link });
-      if (!settled) this.remember([]);
-      return { arrived, settled, ...opened } as { arrived: ((later?: boolean) => Promise<boolean | "there">)[]; settled: boolean } & HelperReply;
-    });
-    const { value, tidied } = await this.within({ tabs: String(tabs), away: String(away), mine: "", epoch: String(epoch ?? "") }, async (later) => ({ opened: null, ...stateOf(await Promise.all(arrived.map((watch) => watch(later)))) }), work);
-    return { value, tidied: tidied && settled };
+  private async visit<T>(link: string, targets: HistoryTarget[], work: (left: Left) => Promise<T>, beforeOpen?: VisitGuard): Promise<{ value: T; tidied: boolean }> {
+    const owner = await this.deps.observeOwner?.();
+    const cancelDir = beforeOpen?.signal && owner ? mkdtempSync(join(tmpdir(), "logos-library-call-")) : undefined;
+    const cancelled = cancelDir ? join(cancelDir, "cancelled") : undefined;
+    const abort = () => { if (cancelled) writeFileSync(cancelled, "", { mode: 0o600 }); };
+    beforeOpen?.signal?.addEventListener("abort", abort, { once: true });
+    if (beforeOpen?.signal?.aborted) abort();
+    try {
+      return await this.visitContext.run({ owner, guard: beforeOpen, cancelled }, async () => {
+        const { arrived, tabs, away, settled } = await this.patiently(async () => {
+          beforeOpen?.();
+          // Saved geometry cannot tell an abandoned tab from a replacement in the same slot.
+          const settled = !this.remembered().length;
+          const arrived = targets.map((target) => this.deps.watch(target));
+          const { tabs, away } = await this.step("open", { link });
+          if (!settled) this.remember([]);
+          return { arrived, settled, tabs, away };
+        });
+        const { value, tidied } = await this.within({ tabs: String(tabs), away: String(away), mine: "" }, async (later) => ({ opened: null, ...stateOf(await Promise.all(arrived.map((watch) => watch(later)))) }), work);
+        return { value, tidied: tidied && settled };
+      });
+    } finally {
+      beforeOpen?.signal?.removeEventListener("abort", abort);
+      if (cancelDir) rmSync(cancelDir, { recursive: true, force: true });
+      await owner?.close();
+    }
   }
 
   /** Works in a tab that was just opened, and puts Logos back afterwards, whatever happened. */
-  private async within<T, O>(start: Pick<Left, "tabs" | "away" | "mine" | "epoch">, arrived: (later?: boolean) => Promise<{ opened: O; moved: boolean; there: boolean }>, work: (left: Left, opened: O) => Promise<T>): Promise<{ value: T; tidied: boolean }> {
+  private async within<T, O>(start: Pick<Left, "tabs" | "away" | "mine">, arrived: (later?: boolean) => Promise<{ opened: O; moved: boolean; there: boolean }>, work: (left: Left, opened: O) => Promise<T>): Promise<{ value: T; tidied: boolean }> {
     let tidied = false, interrupted = false;
     const left: Left = { ...start, moved: false, there: false, look: async () => (await arrived(true)).moved };
     const value = await (async () => {
@@ -410,11 +431,11 @@ export class LibraryReader {
       async () => {
         if (left.mine || Number((await this.step("tab", { tabs: left.tabs })).added) !== 0) return;
         // The owner's own tab goes back to where it was. Logos can be late to say that it went to another place.
-        if (left.moved || (!left.there && (await left.look()))) await this.step("back", { epoch: left.epoch });
+        if (left.moved || (!left.there && (await left.look()))) await this.step("back");
         else if (!left.there) complete = false;
       },
       async () => {
-        await this.step("close", { tabs: left.tabs, away: left.away, mine: left.mine, epoch: left.epoch });
+        await this.step("close", { tabs: left.tabs, away: left.away, mine: left.mine });
         if (left.mine) this.remember(this.remembered().filter(({ tabs, mine }) => tabs !== left.tabs || mine !== left.mine));
       },
     ]) {
@@ -451,11 +472,23 @@ export class LibraryReader {
   }
 
   private async step(command: string, request: Record<string, string> = {}, helper = this.deps.helper, trouble = "The book could not be read"): Promise<HelperReply> {
-    const reply = await helper(command, request);
+    const context = this.visitContext.getStore(), owner = context?.owner;
+    if (owner && !owner.active()) throw new Stop("owner_input", "The Logos activity check ended. Inspect Logos before trying again.");
+    const guard = ["open", "read", "headings", "results", "choose"].includes(command) ? context?.guard : undefined;
+    guard?.();
+    const reply = await helper(command, {
+      ...request,
+      ...(owner ? { ownerMarker: owner.marker } : {}),
+      ...(guard?.until === undefined ? {} : { callDeadline: String(guard.until / 1000) }),
+      ...(guard && context?.cancelled ? { cancelMarker: context.cancelled } : {}),
+    });
     if (reply.outcome === "done") return reply;
     if (reply.outcome === "in_use") throw new Stop("in_use", "The owner is using Logos. Try again when they are done.");
     if (reply.outcome === "locked") throw new Stop("mac_locked", "The Mac is locked. Books can be read when it is unlocked.");
-    if (reply.outcome === "owner_input") throw new Stop("owner_input", "There was input on the Mac during the read. Check Logos for any remaining tab or Print/Export window before trying again.");
+    if (reply.outcome === "owner_input") throw new Stop("owner_input", "Logos became the active app during the read. Check Logos for any remaining tab or Print/Export window before trying again.");
+    if (reply.outcome === "cancelled") throw new Stop("cancelled", "The client no longer waits for this.");
+    if (reply.outcome === "no_time") throw new Stop("no_time", "There was no time left to open this place in Logos.");
+    if (reply.outcome === "version_not_checked") throw new Stop("version_not_checked", reply.detail);
     if (reply.outcome === "smart_search") throw new Stop("smart_search", "Set the Logos search panel to Precise and try again.");
     if (reply.outcome === "search_mode_unknown") throw new Stop("search_mode_unknown", "The search mode could not be verified as Precise.");
     if (reply.outcome === "elsewhere") throw new Stop("other_desktop", "Logos is not on the desktop (Space) in use. It can stay behind other windows there. Move it, or go to its desktop, and try again.");
@@ -531,11 +564,44 @@ export function createHelper(cache?: string, kind: "reader" | "search" = "reader
   };
 }
 
+/** Monitors Logos activation for the duration of a visit, including cleanup. */
+async function observeOwner(): Promise<OwnerMonitor> {
+  const binary = await buildSwift("logos-library-owner", OWNER_SOURCE);
+  const dir = mkdtempSync(join(tmpdir(), "logos-library-owner-")), marker = join(dir, "active");
+  const child = spawn(binary, [marker], { stdio: ["pipe", "pipe", "ignore"] });
+  const ended = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const close = async () => {
+    child.stdin.end();
+    await ended;
+    rmSync(dir, { recursive: true, force: true });
+  };
+  child.stdin.on("error", () => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const fail = () => reject(new Stop("owner_input", "The Logos activity check did not start."));
+      child.once("error", fail);
+      child.once("exit", fail);
+      child.stdout.once("data", () => resolve());
+      timer = setTimeout(fail, 4_000);
+    });
+    return { marker, active: () => child.exitCode === null && child.signalCode === null, close };
+  } catch (error) {
+    child.kill();
+    await close();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The reader for this Mac. */
 export function createReader(dir: string): LibraryReader {
+  const native = createHelper();
   return new LibraryReader({
     dir,
-    helper: createHelper(),
+    helper: (command, request) => native(command, command === "open" ? { ...request, versions: (readSettings(dir)?.logosVersions ?? []).join("\n") } : request),
+    observeOwner,
     searcher: createHelper(undefined, "search"),
     watch: (target) => {
       const before = snapshotHistory(target);

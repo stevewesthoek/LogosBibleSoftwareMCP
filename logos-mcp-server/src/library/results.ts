@@ -35,6 +35,8 @@ export interface ResultList {
   unread: number;
   /** False when a screen did not join the one before it, so that later ones were left out. */
   joined: boolean;
+  /** Whether the last captured screen was verified to reach the end. */
+  endVerified?: boolean;
 }
 
 const HITS = /\s*\((\d[\d,.]*) times?\)$/;
@@ -70,16 +72,19 @@ function rows(lines: SeenLine[]): SeenLine[] {
 type Block = { heading: string; snippet: string; source: string; from: number; to: number; line: string };
 
 /** The complete results on one screen. Each ends with its book and the number of hits, in a color of its own. */
-function blocks(page: SeenLine[], first: boolean): { found: Block[]; unread: number; total: number | null } {
-  const lines = rows(page), found: Block[] = [];
+function blocks(page: SeenLine[], first: boolean): { found: Block[]; unread: number; total: number | null; groups: string[] } {
+  const lines = rows(page), found: Block[] = [], groups: string[] = [];
+  let uncounted = false;
   let total: number | null = null, unread = 0, top = 0, open: SeenLine[] = [], started = !first;
   for (const line of lines) {
     const count = COUNT.exec(line.text);
     // The heading of a group stands further to the left than its results.
     if (count && !HITS.test(line.text) && line.box[0] < 18) {
+      groups.push(line.text);
       if (started) unread += open.length;
       if (count[1]) total = (total ?? 0) + Number(count[1].replace(/[,.]/g, ""));
       else if (/^no/i.test(count[0])) total ??= 0;
+      else uncounted = true;
       [open, started] = [[], true];
       continue;
     }
@@ -99,7 +104,7 @@ function blocks(page: SeenLine[], first: boolean): { found: Block[]; unread: num
     open = [];
   }
   if (total === 0) unread = 0;
-  return { found, unread, total };
+  return { found, unread, total: uncounted ? null : total, groups };
 }
 
 /**
@@ -127,14 +132,16 @@ function moved(before: SeenLine[], after: SeenLine[]): number | null {
  *
  * @param books - The titles in the library, by resource ID.
  */
-export function parseResults(pages: SeenLine[][], books: Map<string, string>): ResultList {
+export function parseResults(pages: SeenLine[][], books: Map<string, string>, endVerified = false): ResultList {
   const all: (Block & { screen: number; down: number })[] = [];
   let total: number | null = null, unread = 0, joined = true;
   let offset = 0;
+  let firstGroups: string[] = [];
   for (const [i, page] of pages.entries()) {
     const seen = blocks(page, i === 0);
-    if (i === 0) total = seen.total;
+    if (i === 0) { total = seen.total; firstGroups = seen.groups; }
     else {
+      if (seen.groups.some((group) => !firstGroups.includes(group))) total = null;
       const step = moved(pages[i - 1], page);
       if (step === null) { joined = false; break; }
       offset += step;
@@ -143,7 +150,8 @@ export function parseResults(pages: SeenLine[][], books: Map<string, string>): R
     const last = all[all.length - 1]?.down ?? -Infinity;
     all.push(...seen.found.map((block) => ({ ...block, screen: i, down: block.to + offset })).filter((block) => block.down > last + 10));
   }
-  return { total, unread, joined, results: all.map((block, i) => ({ rank: i + 1, heading: block.heading, snippet: { kind: "approximate_snippet", text: block.snippet }, ...readSource(block.source, books), at: { screen: block.screen, from: block.from, to: block.to, line: block.line } })) };
+  const empty = total === 0 && firstGroups.length === 1 && /^no results$/i.test(firstGroups[0]);
+  return { total, unread, joined, ...(endVerified || empty ? { endVerified: true } : {}), results: all.map((block, i) => ({ rank: i + 1, heading: block.heading, snippet: { kind: "approximate_snippet", text: block.snippet }, ...readSource(block.source, books), at: { screen: block.screen, from: block.from, to: block.to, line: block.line } })) };
 }
 
 /** Takes the line below a snippet apart: “Title, Ex 24:1–8, p 784 (1 time)”. */

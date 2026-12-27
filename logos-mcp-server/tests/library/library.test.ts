@@ -67,7 +67,7 @@ function library(change: Partial<LibraryDeps["reader"]> = {}): Library {
         if (own instanceof Stop) throw own;
         return text(id, at, own);
       },
-      search: async (query, options) => { calls.push(`search ${query} ${options?.screens}`); return { query, scope: ALL_BOOKS, link: "", tidied: true, unread: 0, joined: true, ...list }; },
+      search: async (query, options) => { calls.push(`search ${query} ${options?.screens}`); return { query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 0, joined: true, ...list }; },
       readResult: async (query, found, options) => {
         calls.push(`result ${found.rank} of ${query}${options?.scope ? " whole" : ""}`);
         const own = text(found.resourceId ?? "LLS:PLAIN", "Page 12", { section: found.heading, ...texts.result as Partial<ReadText> });
@@ -83,7 +83,7 @@ type Answer = Record<string, any>;
 
 describe("the name of a book", () => {
   const pick = (name: string) => pickBook(name, BOOKS).resourceId.slice(4);
-  it.each([["FTV", "ONE"], ["ftv", "ONE"], ["stb2020", "TWO"], ["TTV", "THREE"], ["The Fourth Test Version", "FOUR"], ["Second Test 2020", "TWO"], ["First Test", "ONE"], ["Sailor", "COMM"], ["a commentary on ships", "COMM"], ["lls:rom2", "ROM2"], ["Romans Carter", "ROM2"], ["olives", "PLAIN"]])("%s is one book", (name, id) => {
+  it.each([["FTV", "ONE"], ["ftv", "ONE"], ["stb2020", "TWO"], ["TTV", "THREE"], ["The Fourth Test Version", "FOUR"], ["Second Test Bible (2020)", "TWO"], ["First Test", "ONE"], ["Sailor", "COMM"], ["a commentary on ships", "COMM"], ["lls:rom2", "ROM2"], ["Romans Carter", "ROM2"], ["olives", "PLAIN"]])("%s is one book", (name, id) => {
     expect(pick(name)).toBe(id);
   });
   it("never takes an abbreviation for another edition, and lists what is close", async () => {
@@ -97,6 +97,10 @@ describe("the name of a book", () => {
       expect(await failure(() => pickBook("Harbour Bible", [only]))).toMatchObject({ code: "not_certain" });
       expect(pickBook(only.title, [only])).toBe(only);
     }
+  });
+  it("does not substitute commentary, recent translations or generated initials for a missing edition", async () => {
+    const shelf = [book("COMM", "The King James Bible Commentary", "", "Commentary", "p"), book("REV", "King James 21st Century Version", "", "Bible", "p"), book("NASBS", "New American Study Bible", "NASB-S", "Bible", "p")];
+    for (const name of ["The King James", "NASB"]) expect(await failure(() => pickBook(name, shelf))).toMatchObject({ code: "not_certain" });
   });
   it("lets the assistant choose between books with one name", async () => {
     expect(await failure(() => pickBook("NIV", [...BOOKS, book("SHORT", "Letters", "NIVAC 1 Jn", "Commentary", "p")]))).toMatchObject({ code: "not_owned", choices: [] });
@@ -149,7 +153,7 @@ describe("saying what was not looked at", () => {
     list.total = 3;
     expect(await library().search({ query: "bread" })).not.toHaveProperty("partial");
     // A list with a gap is not the whole list, whatever its total says.
-    expect(await library({ search: async (query) => ({ query, scope: ["All Books"], link: "", tidied: true, unread: 1, joined: true, ...list }) }).search({ query: "bread" })).toMatchObject({ partial: expect.any(String), incomplete: expect.any(String) });
+    expect(await library({ search: async (query) => ({ query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 1, joined: true, ...list }) }).search({ query: "bread" })).toMatchObject({ partial: expect.any(String), incomplete: expect.any(String) });
   });
   it("counts only the snippets returned within the remaining budget", async () => {
     used = settings.day - 1;
@@ -206,7 +210,7 @@ describe("parts of a chapter", () => {
     calls = [];
     const parts = list, start = { ...list, results: [result(1, "PLAIN", "Salt", { kind: "page", page: "88" })] };
     const next = shelf({ 1: ["Chapter 8: Oil"], 2: ["Chapter 9: Salt"], 3: ["Chapter 10: Fish"] }), { reader } = (next as unknown as { deps: LibraryDeps }).deps;
-    reader.search = async (query) => ({ query, scope: ["All Books"], link: "", tidied: true, unread: 0, joined: true, ...(query.includes("Conclusion") ? parts : query === 'heading:"Salt"' ? start : { results: [], total: 0 }) });
+    reader.search = async (query) => ({ query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 0, joined: true, ...(query.includes("Conclusion") ? parts : query === 'heading:"Salt"' ? start : { results: [], total: 0 }) });
     expect(await next.read({ resource: "olives", section: "Chapter 9 > Conclusion" })).toMatchObject({ text: "Conclusion 2." });
     expect(calls.filter((call) => call.startsWith("part"))[0]).toBe("part 2");
   });
@@ -348,7 +352,7 @@ describe("reading", () => {
   it("says what is uncertain, left out, unread or treated more widely", async () => {
     texts["LLS:COMM"] = { place: "Romans 8:26–30", wider: true, notes: ["1 A note."], uncertain: ["odd line"], pages: { read: 25, total: 40 }, tidied: false, linkOpens: "book" };
     expect(await library().read({ resource: "Sailor", passage: "Romans 8:28" })).toMatchObject({
-      askedFor: "Romans 8:28", place: "Romans 8:26–30", note: expect.stringContaining("verses around it"), footnotesLeftOut: 1, uncertain: ["odd line"], unread: expect.stringContaining("25 of 40"), notice: expect.any(String), linkOpens: "the book, not this place",
+      askedFor: "Romans 8:28", place: "Romans 8:26–30", note: expect.stringContaining("verses around it"), footnotesLeftOut: 1, uncertain: [expect.stringContaining("could not verify")], unread: expect.stringContaining("25 of 40"), notice: expect.any(String), linkOpens: "the book, not this place",
     });
     expect((await library().read({ resource: "Sailor", passage: "Romans 8:28", footnotes: true }) as Answer).text).toBe("Text of LLS:COMM.\n\n[Footnotes]\n1 A note.");
   });
@@ -389,7 +393,7 @@ describe("reading", () => {
   });
   it("looks for the rest of a title when the book prints the number on a line of its own", async () => {
     headings = [{ title: "Chapter Nineteen: Sails", level: 0 }, { title: "Chapter Nine: Oars (A. Sailor)", level: 0 }];
-    const search = async (query: string) => { calls.push(query); return { query, scope: ALL_BOOKS, link: "", tidied: true, unread: 0, joined: true, total: 1, results: query.includes("Nine") ? [] : [result(1, "PLAIN", "Oars")] }; };
+    const search = async (query: string) => { calls.push(query); return { query, scope: ALL_BOOKS, endVerified: true, link: "", tidied: true, unread: 0, joined: true, total: 1, results: query.includes("Nine") ? [] : [result(1, "PLAIN", "Oars")] }; };
     texts.result = { above: ["Chapter Nine"] };
     await library({ search }).read({ resource: "olives", section: "Chapter 9" });
     expect(calls.slice(1)).toEqual(['heading:"Chapter Nine Oars"', 'heading:"Oars"', 'result 1 of heading:"Oars" whole']);
@@ -636,10 +640,11 @@ describe("what the second review found", () => {
     for (const wanted of ["Common Grace", "Common Grace: Bread for all", "9 > Common Grace"]) expect(await under(["Chapter 9: Salt", "Common Grace: Bread for All (A. Writer)"]).read({ ...PART, section: `${wanted} > Conclusions` }), wanted).toMatchObject({ text: "Part 1." });
     expect(await failure(() => under(["Common Grace", "Chapter 9"]).read({ ...PART, section: "9 > Common Grace > Conclusions" }))).toMatchObject({ code: "no_section" });
   });
-  it("prefers the part directly under the chapter, and doubts one that is deeper", async () => {
+  it("requires the consecutive path to the immediate parent", async () => {
     expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toEqual(expect.not.objectContaining({ uncertain: expect.anything() }));
     expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toMatchObject({ text: "Part 2." });
-    expect(await under(["Chapter 9", "Oil"]).read(PART)).toMatchObject({ within: "Oil", uncertain: [expect.stringContaining("another part can have the same heading")] });
+    expect(await failure(() => under(["Chapter 9", "Oil"]).read(PART))).toMatchObject({ code: "no_section" });
+    expect(await failure(() => under(["Chapter 9", "Appendix", "Methods"]).read({ ...PART, section: "Chapter 9 > Methods > Conclusions" }))).toMatchObject({ code: "no_section" });
   });
   it("does not take another section of the chapter for the part, and names a part with what it is under", async () => {
     texts.result = { section: "The Argument So Far", above: ["Chapter 9: Salt"] };

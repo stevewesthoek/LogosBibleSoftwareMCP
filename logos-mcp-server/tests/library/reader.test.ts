@@ -5,7 +5,7 @@ import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bookLink, citesBook, coversPlace, isPlace, mayBeBook, shownPlace } from "../../src/library/places.js";
 import { LibraryReader, type HelperReply, type ReaderDeps } from "../../src/library/reader.js";
-import { READER_SOURCE } from "../../src/library/reader-helper.js";
+import { OWNER_SOURCE, READER_SOURCE } from "../../src/library/reader-helper.js";
 import type { Sheet } from "../../src/library/text.js";
 import { acquireForChange, acquireLock, READING_LOCK } from "../../src/writer/journal.js";
 import { buildSwift } from "../../src/writer/swift-build.js";
@@ -56,6 +56,12 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Shee
 const ELSEWHERE = { outcome: "elsewhere", detail: "Logos has no window on the desktop in use" };
 const IN_USE = { outcome: "in_use", detail: "Logos is being used" };
 const code = (work: () => Promise<unknown>) => (async () => work())().then(() => "read", (error: { code?: string }) => error.code);
+
+it.skipIf(!canBuild)("compiles the Logos activation monitor without running it", async () => {
+  const [first, second] = await Promise.all([buildSwift("activation", OWNER_SOURCE, [], dir), buildSwift("activation", OWNER_SOURCE, [], dir)]);
+  expect(first).toBe(second);
+  expect(existsSync(first)).toBe(true);
+});
 
 describe("places in books", () => {
   it("makes the links Logos understands", () => {
@@ -312,7 +318,7 @@ describe("the owner comes first", () => {
   it("leaves a tab alone when it is not certainly its own, and says so", async () => {
     const { reader, closes } = fakeLogos({ answers: { close: [{ outcome: "owner_input", detail: "The hardware input count changed" }] } });
     expect((await reader.read("LLS:TEST", PASSAGE)).tidied).toBe(false);
-    expect(closes).toEqual([{ tabs: TABS, away: "", mine: MINE, epoch: "0:0:0:0" }]);
+    expect(closes).toEqual([{ tabs: TABS, away: "", mine: MINE }]);
   });
   it("refuses at once when Logos is on another desktop", async () => {
     const { reader, steps } = fakeLogos({ answers: { open: [ELSEWHERE] } });

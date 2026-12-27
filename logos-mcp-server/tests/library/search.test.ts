@@ -50,7 +50,7 @@ function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: Ret
       asked.push(request);
       const answer = special(command);
       if (answer) return answer;
-      if (command === "results") return { ...done, scope: ["All Books"], mode: "Precise", pages: LIST };
+      if (command === "results") return { ...done, scope: ["All Books"], mode: "Precise", pages: LIST, endVerified: true };
       if (command === "choose") { followed = true; return { ...done, tabs: WITH_SEARCH, epoch: "0:0:0:0" }; }
       return done;
     },

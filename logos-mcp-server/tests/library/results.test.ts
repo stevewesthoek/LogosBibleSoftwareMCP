@@ -34,6 +34,15 @@ describe("the list of search results", () => {
     expect(parseResults([[...head("no results"), line("No results. Check your spelling.", 131)]], BOOKS)).toMatchObject({ total: 0, unread: 0, results: [] });
   });
 
+  it("does not promote a visible group count to a verified overall result", () => {
+    const first = [...head("2 results"), ...result(1, 119), ...result(2, 219)];
+    expect(parseResults([first], BOOKS)).not.toHaveProperty("endVerified");
+    const second = [...result(2, 40), line("v Cloud Books 1 result", 150, WHITE, 9), ...result(3, 179)];
+    expect(parseResults([first, second], BOOKS, true)).toMatchObject({ total: null, joined: true, endVerified: true });
+    const mixed = [...first, line("Cloud Books Results 1-100", 320, WHITE, 9), ...result(3, 350)];
+    expect(parseResults([mixed], BOOKS, true)).toMatchObject({ total: null, endVerified: true });
+  });
+
   it("joins screens by how far the list moved, and gives each result once", () => {
     const first = [...head("4 results"), ...result(1, 119), ...result(2, 219), ...result(3, 319).slice(0, 2)];
     const second = [...result(1, 0).slice(3), ...result(2, 40), ...result(3, 140), ...result(4, 240)];

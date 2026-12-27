@@ -242,13 +242,34 @@ func press(_ key: CGKeyCode, changes: Bool = false) {
 export const CONTROL = control("requireFront()");
 /** For the helper that reads: seeing which tab is its own changes nothing, so that is also done while the owner is in Logos. */
 export const READING_CONTROL = control(`if command != "tab" { requireFront() }`, `
-func locked() -> Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false }
+func locked() -> Bool {
+  guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+  guard let value = session["CGSSessionScreenIsLocked"] else { return false }
+  return value as? Bool ?? true
+}
 func requireUnlocked() {
   if locked() { answer(["outcome": "locked", "detail": "the Mac is locked"]) }
 }
+func ownerTookOver() -> Bool {
+  guard let marker = input["ownerMarker"] else { return false }
+  return FileManager.default.fileExists(atPath: marker)
+}
+func requireOwnerIdle() {
+  requireUnlocked()
+  if ownerTookOver() && !inFront() { answer(["outcome": "owner_input", "detail": "Logos became the active app during the read"]) }
+}
+func requireCurrentCall() {
+  requireFront()
+  if let marker = input["cancelMarker"], FileManager.default.fileExists(atPath: marker) {
+    answer(["outcome": "cancelled", "detail": "the client left"])
+  }
+  if let seconds = input["callDeadline"].flatMap(Double.init), Date().timeIntervalSince1970 >= seconds {
+    answer(["outcome": "no_time", "detail": "the call deadline passed"])
+  }
+}
 requireUnlocked()
 if command == "session" { answer(["outcome": "done", "detail": ""]) }
-`, "  requireUnlocked()\n");
+`, "  requireOwnerIdle()\n");
 
 export const WINDOWS = String.raw`func windows() -> [AXUIElement] { attribute(app, "AXWindows") as? [AXUIElement] ?? [] }
 func mainWindow() -> AXUIElement {
