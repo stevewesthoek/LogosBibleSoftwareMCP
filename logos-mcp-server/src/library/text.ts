@@ -21,8 +21,8 @@ export interface Sheet { runs: Run[]; pieces: Piece[] }
 
 export interface PageText {
   text: string;
-  /** Per verse, when the book numbers its verses. */
-  verses: { chapter: number; verse: number; text: string }[];
+  /** Per verse, when the book numbers its verses. `to` is the last one, where the book prints verses together. */
+  verses: { chapter: number; verse: number; to?: number; text: string }[];
   notes: string[];
   /** The citation that Logos puts under every page. */
   citation: string;
@@ -218,6 +218,11 @@ function runsOn(row: Line, next: Line, edge: number, longest: number): boolean {
   return say(row.letters).trim().length + 1 + (say(next.letters).trim().split(" ")[0]?.length ?? 0) > longest * 0.9;
 }
 
+/** The small raised marks in these lines. */
+const raised = (rows: Line[], size: number) => rows.flatMap((row) => row.letters.map((l) => (small(l, size) ? l.c : " ")).join("").split(/\s+/)).filter(Boolean);
+/** A number or sign at the start of a line that is as large as the words behind it. */
+const fullMark = (row: Line) => /^(\d+|[*†‡])\s/.exec(say(row.letters))?.[1] ?? "";
+
 /**
  * The size of the text, when its footnotes are longer than the text itself. Then most letters are those of the notes.
  * A larger heading above a text looks the same, so the first note has to start with a mark that is in the larger text too.
@@ -230,8 +235,8 @@ function sizeAboveNotes(pages: Line[][]): number | null {
     if (!from || from === rows.length) continue;
     const above = rows.slice(0, from).flatMap((row) => row.letters), size = mainSize(above), first = rows[from].letters;
     if (common < size * 0.7 || common > size * 0.94) continue;
-    const mark = say(first.slice(0, Math.max(0, first.findIndex((l) => l.size >= common * 0.9)))).trim();
-    const marks = above.map((l) => (small(l, size) ? l.c : " ")).join("").split(/\s+/);
+    const mark = say(first.slice(0, Math.max(0, first.findIndex((l) => l.size >= common * 0.9)))).trim() || fullMark(rows[from]);
+    const marks = raised(rows.slice(0, from), size);
     // The first verse under a heading can start with a small number as well.
     if (mark && marks.includes(mark) && (!/\d/.test(mark) || above.length >= 60)) return size;
   }
@@ -274,12 +279,21 @@ export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
   const size = sizeAboveNotes(pages) ?? mainSize(pages.flat().flatMap((row) => row.letters));
   const isNote = (row: Line) => { const own = mainSize(row.letters); return own >= size * 0.7 && own <= size * 0.94; };
   const texts: Line[][] = [], notes: Line[][] = [];
+  /** The start of some lines, to say which ones are meant. */
+  const quote = (rows: Line[]) => `“${apart(rows.map((row) => say(row.letters)).join(" ")).replace(/\s+/g, " ").trim().slice(0, 80)}…”`;
   for (const rows of pages) {
-    // Footnotes are at the bottom, in smaller letters, and one of them starts with its mark.
+    // Footnotes are at the bottom, in smaller letters.
     let from = rows.length;
     while (from > 0 && isNote(rows[from - 1])) from--;
-    const marked = rows.slice(from).some((row) => row.letters[0].size < mainSize(row.letters) * 0.9);
-    if (!marked && !notes.at(-1)?.length) from = rows.length;
+    const block = rows.slice(from), goesOn = !!notes.at(-1)?.length;
+    // They start at a line with a mark. A mark as large as its words counts only when the text above has it too.
+    const above = raised(rows.slice(0, from), size);
+    const first = block.findIndex((row, i) => row.letters[0].size < mainSize(row.letters) * 0.9 || (i === 0 && above.includes(fullMark(row))));
+    // Small lines before that can be a quotation, or the rest of a note from the page before.
+    const unsure = first < 0 ? block : block.slice(0, first);
+    if (unsure.length && goesOn) uncertain.push(`These small lines above the footnotes of a page were taken for the rest of a note: ${quote(unsure)}.`);
+    else if (unsure.length && fullMark(unsure[0])) uncertain.push(`Small lines at the foot of a page can be footnotes: ${quote(unsure)}.`);
+    if (!goesOn) from += unsure.length;
     texts.push(rows.slice(0, from));
     notes.push(rows.slice(from));
   }
@@ -336,52 +350,71 @@ export function assemble(sheets: Sheet[], options: AssembleOptions): PageText {
   if (options.bible && !verses) uncertain.push(options.within !== undefined ? "Which verses these are is not certain, so they have no numbers." : "This book prints no verse numbers here, so the verses could not be checked.");
   const noteText = clean(say(join(notes)));
   return {
-    text: verses ? verses.map((v) => `${v.heading ? `${plain(v.heading, true)}\n` : ""}${v.verse}\u00a0${plain(v.letters, true)}`).join("\n") : plain(all, options.bible),
-    verses: verses?.map((v) => ({ chapter: v.chapter, verse: v.verse, text: plain(v.letters, true) })) ?? [],
+    text: verses ? verses.map((v) => `${v.heading ? `${plain(v.heading, true)}\n` : ""}${v.verse}${v.to ? `–${v.to}` : ""}\u00a0${plain(v.letters, true)}`).join("\n") : plain(all, options.bible),
+    verses: verses?.map((v) => ({ chapter: v.chapter, verse: v.verse, ...(v.to ? { to: v.to } : {}), text: plain(v.letters, true) })) ?? [],
     notes: noteText ? noteText.split("\n") : [],
     citation: [...citations][0],
     uncertain,
   };
 }
 
+/** Says where verses in a row have no number. */
+export function gaps(verses: PageText["verses"]): string[] {
+  return verses.flatMap((v, i) => {
+    const before = verses[i - 1];
+    return before?.chapter === v.chapter && v.verse !== (before.to ?? before.verse) + 1 ? [`This book gives no number to the verse before ${v.chapter}:${v.verse}.`] : [];
+  });
+}
+
 const ANY = "any";
-interface Verse { chapter: number; verse: number; heading: Letter[] | null; letters: Letter[] }
-interface Mark { at: number; to: number; chapter: number | null; verse: number; look: string }
+interface Verse { chapter: number; verse: number; to?: number; heading: Letter[] | null; letters: Letter[] }
+/** A number in the text, from `at` up to `end`. */
+interface Mark { at: number; end: number; chapter: number | null; verse: number; to?: number; look: string }
 /** The numbers in Bible text that can be those of verses. */
 function marksIn(all: Letter[], size: number): Mark[] {
   const found: Mark[] = [];
   for (let i = 0; i < all.length; i++) {
     const { size: own, font } = all[i];
     if (!own || !/\d/.test(all[i].c) || (i > 0 && all[i - 1].size === own && all[i - 1].font === font && /[\p{L}\p{N}:.]/u.test(all[i - 1].c))) continue;
-    let to = i;
-    while (to < all.length && all[to].size === own && all[to].font === font && /[\d:.]/.test(all[to].c)) to++;
-    while (all[to - 1].c === ".") to--;
-    const number = /^(?:(\d+)[:.])?(\d+)$/.exec(say(all.slice(i, to)));
+    const alike = (at: number, what: RegExp) => at < all.length && all[at].size === own && all[at].font === font && what.test(all[at].c);
+    let end = i;
+    while (alike(end, /[\d:.]/)) end++;
+    while (all[end - 1].c === ".") end--;
+    // Verses that are printed together have one number, such as "2–3". In brackets it is a reference.
+    if (alike(end, /[-–]/) && alike(end + 1, /\d/) && !/[([]/.test(all[i - 1]?.c ?? "")) {
+      let last = end + 1;
+      while (alike(last, /\d/)) last++;
+      const [from, upTo] = [say(all.slice(i, end)), say(all.slice(end + 1, last))];
+      // A large number without a verse is that of a chapter.
+      if (Number(upTo) > Number(from.split(/[:.]/).pop()) && !(alike(last, /[:.]/) && alike(last + 1, /\d/)) && !/[)\]]/.test(all[last]?.c ?? "") && (/[:.]/.test(from) || own <= size * 1.2)) end = last;
+    }
+    const number = /^(?:(\d+)[:.])?(\d+)(?:[-–](\d+))?$/.exec(say(all.slice(i, end)));
+    const add = (chapter: number | null, verse: number, look: string) => found.push({ at: i, end, chapter, verse, ...(number![3] ? { to: Number(number![3]) } : {}), look });
     // A large number is that of a chapter, and stands in for its first verse.
-    if (number && !number[1] && own > size * 1.2) found.push({ at: i, to, chapter: Number(number[2]), verse: 1, look: "" });
-    // Some books print "5.1" bold, and the other numbers not. It counts for any look, unless it is a reference such as "(5:1-11)".
-    else if (number?.[1] && number[2] === "1" && bold(all[i]) && /\s/.test(all[to]?.c ?? "") && !/[^\s]/.test(all[i - 1]?.c ?? "")) found.push({ at: i, to, chapter: Number(number[1]), verse: 1, look: ANY });
-    else if (number && (own < size * 0.95 || bold(all[i]))) found.push({ at: i, to, chapter: number[1] ? Number(number[1]) : null, verse: Number(number[2]), look: `${Math.round(own * 10)} ${font}` });
+    if (number && !number[1] && own > size * 1.2) add(Number(number[2]), 1, "");
+    // Some books print "5.1" bold, and the other numbers not. It counts for any look, unless it is a reference such as "(5:1-11)" or a heading such as "5:1–11 A title".
+    else if (number?.[1] && number[2] === "1" && bold(all[i]) && /\s/.test(all[end]?.c ?? "") && !/[^\s]/.test(all[i - 1]?.c ?? "") && !(number[3] && all[end + 1] && bold(all[end + 1]))) add(Number(number[1]), 1, ANY);
+    else if (number && (own < size * 0.95 || bold(all[i]))) add(number[1] ? Number(number[1]) : null, Number(number[2]), `${Math.round(own * 10)} ${font}`);
     // Some books print the numbers like the text, each at the start of a line.
-    else if (number && all[i].starts && all[to]?.c === " ") found.push({ at: i, to, chapter: null, verse: Number(number[2]), look: "line" });
+    else if (number && all[i].starts && all[end]?.c === " ") add(null, Number(number[2]), "line");
     // Some books print their own name in front of it, as in "1 Th 1:1". The "1" of the name is no verse then.
     if (number?.[1]) {
       let from = i;
       while (from > 0 && all[from - 1].font === font && all[from - 1].size === own && all[from - 1].c !== "\n") from--;
       const mark = found[found.length - 1];
       if (mark && /^(?:[1-4] ?)?\p{Lu}\p{L}{0,5}\.? $/u.test(say(all.slice(from, i)))) {
-        if (mark.to === to) mark.at = from;
+        if (mark.end === end) mark.at = from;
         while (found.length > 1 && found[found.length - 2].at >= from) found.splice(found.length - 2, 1);
       }
     }
-    i = to - 1;
+    i = end - 1;
   }
   return found;
 }
 
 /** Leaves out the numbers that look like those in front of the notes, if others can be the verses. There can be more notes than verses. */
 function versesOnly(found: Mark[], notes: Line[]): Mark[] {
-  const fonts = new Set(notes.filter(({ letters: [first] }) => /\d/.test(first.c)).map(({ letters: [first] }) => first.font));
+  const fonts = new Set(notes.filter(({ letters: [first, ...rest] }) => /\d/.test(first.c) && first.size < mainSize([first, ...rest]) * 0.9).map(({ letters: [first] }) => first.font));
   const others = found.filter((mark) => !fonts.has(mark.look.replace(/^\d+ /, "")));
   return others.some(({ look }) => look && look !== ANY) ? others : found;
 }
@@ -406,7 +439,7 @@ function splitSection(all: Letter[], size: number, found: Mark[], within: { chap
   }
   const lists = [...starts.values()].map(({ chapter, verse, named }) => ({ named, verses: splitVerses(all, size, found, chapter, verse) ?? [], chapter, verse }))
     .filter(({ verses: [first], chapter, verse }) => first?.chapter === chapter && first.verse === verse).sort((a, b) => b.verses.length - a.verses.length);
-  const holds = ({ verses }: { verses: Verse[] }) => within !== null && verses.some((v) => v.chapter === within.chapter && v.verse === within.verse);
+  const holds = ({ verses }: { verses: Verse[] }) => within !== null && verses.some((v) => v.chapter === within.chapter && v.verse <= within.verse && within.verse <= (v.to ?? v.verse));
   // A long section is not read to its end, and then the known verse can be further on.
   return (lists.find(holds) ?? lists.find((list) => list.named && list.verses.length > 2))?.verses ?? null;
 }
@@ -423,24 +456,26 @@ function splitVerses(all: Letter[], size: number, found: Mark[], chapter: number
       const last = list[list.length - 1];
       if (last && !last.look && n.look && n.verse === 1 && (n.chapter ?? last.chapter) === last.chapter) { list[list.length - 1] = { ...n, chapter: last.chapter }; continue; }
       // Some books print no number at the first verse of a chapter.
-      if (!last && n.look && n.verse === verse + 1 && verse === 1 && /\p{L}/u.test(say(all.slice(0, n.at)))) { list.push({ at: 0, to: 0, chapter, verse, look: "" }); now = { chapter, verse }; }
+      if (!last && n.look && n.verse === verse + 1 && verse === 1 && /\p{L}/u.test(say(all.slice(0, n.at)))) { list.push({ at: 0, end: 0, chapter, verse, look: "" }); now = { chapter, verse }; }
       const next = n.chapter === null || n.chapter === now.chapter ? now.chapter : n.chapter;
-      if (next === now.chapter ? n.verse === now.verse + 1 || (list.length > 0 && n.verse === now.verse + 2) : next === now.chapter + 1 && n.verse === 1) { list.push(n); now = { chapter: next, verse: n.verse }; }
+      // The text can start in the middle of verses that are printed together.
+      const holds = !list.length && n.verse < verse && verse <= (n.to ?? 0);
+      if (next === now.chapter ? holds || n.verse === now.verse + 1 || (list.length > 0 && n.verse === now.verse + 2) : next === now.chapter + 1 && n.verse === 1) { list.push(n); now = { chapter: next, verse: n.to ?? n.verse }; }
     }
     return list;
   };
   const best = [...new Set(found.map((n) => n.look))].sort((a, b) => Number(a === "line") - Number(b === "line")).map(count).sort((a, b) => b.length - a.length)[0];
   // An export can end with the heading of the next chapter, without any of its text.
-  while (best?.length > 1 && !best[best.length - 1].look && !/\p{L}/u.test(say(all.slice(best[best.length - 1].to)))) all = all.slice(0, all.lastIndexOf(all[best.pop()!.at]));
+  while (best?.length > 1 && !best[best.length - 1].look && !/\p{L}/u.test(say(all.slice(best[best.length - 1].end)))) all = all.slice(0, all.lastIndexOf(all[best.pop()!.at]));
   if (!best?.length) {
     // The number at the very start tells which verse this is instead.
     const other = found.find((n) => n.look && !say(all.slice(0, n.at)).trim());
-    return other ? [{ chapter: other.chapter ?? chapter, verse: other.verse, heading: null, letters: all.slice(other.to) }] : null;
+    return other ? [{ chapter: other.chapter ?? chapter, verse: other.verse, ...(other.to ? { to: other.to } : {}), heading: null, letters: all.slice(other.end) }] : null;
   }
   let now = chapter;
   const list = best.map((n, i) => {
     now = n.chapter ?? now;
-    return { chapter: now, verse: n.verse, heading: null as Letter[] | null, letters: all.slice(n.to, best[i + 1]?.at) };
+    return { chapter: now, verse: n.verse, to: n.to, heading: null as Letter[] | null, letters: all.slice(n.end, best[i + 1]?.at) };
   });
   // A heading above a verse stands at the end of the verse before it.
   const cut = (part: Letter[]): [Letter[], Letter[]] => {
