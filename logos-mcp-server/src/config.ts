@@ -213,4 +213,4 @@ export const RESTORE_FOCUS = !["false", "0", "no", "off"].includes(
 // ─── Server Info ─────────────────────────────────────────────────────────────
 
 export const SERVER_NAME = "logos-bible";
-export const SERVER_VERSION = "1.4.0";
+export const SERVER_VERSION = "1.5.0";

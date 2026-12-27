@@ -21,10 +21,10 @@ They are separate programs, so clients that use the study server are not affecte
 You need Logos 56 for Mac, Node.js 24 or 26, Xcode's command line tools
 (`xcode-select --install`), and one existing notebook in Logos.
 
-1. Install the package from the [release](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/tag/v1.4.0):
+1. Install the package from the [release](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/tag/v1.5.0):
 
    ```bash
-   npm install --global https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/download/v1.4.0/logos-mcp-server-1.4.0.tgz
+   npm install --global https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/download/v1.5.0/logos-mcp-server-1.5.0.tgz
    ```
 
    npm may say that it skipped an install script. That is fine: the tools then use
@@ -107,17 +107,27 @@ The last one ends in the window where you approve changes to your notes. Reading
 | `refused` | Nothing was read, and why |
 
 What the assistant itself concludes has none of these labels. If a line of a text is uncertain, the
-answer names it. If a chapter or a long article has parts of its own, the answer has the text above
-the first part, says that it is only the start, and names the parts to read next. A book you do not own is never replaced by another one: ask for the NIV without
+answer names it. A book you do not own is never replaced by another one: ask for the NIV without
 owning it, and you hear that it is missing.
+
+**What is not in an answer, it says itself:**
+
+- A search that did not look through every result has `partial`, with how many it did look at. Limited to one book
+  or type, it never claims that there is nothing.
+- A chapter or long article with parts of its own comes as the text above the first part, with `onlyTheStart` and
+  the names of the `parts` to read next, each as “Chapter 9 > Conclusions”.
+- `unread`, `stopsAt` and `partsUnknown` say that pages or verses are missing, or that Logos did not list the parts.
+- `footnotesLeftOut` is the number of footnotes. Ask for them if you want them. `within` is the chapter that a part belongs to.
 
 **While it reads.** Logos stays behind your work. A place takes about 5 to 20 seconds, a search about 5 to 15.
 Leave the Logos window on the desktop you are using; it may be behind other windows, hidden or minimized.
-If you use Logos yourself, a read waits up to 20 seconds and then stops. Reads and searches appear in Logos's history.
+If you use Logos yourself, a read waits up to 10 seconds and then stops. Reads and searches appear in Logos's history.
+Reading a whole chapter with many parts takes some minutes, because each part is a read of its own.
 
 **For searching,** allow the app you run Claude Code in (or `Logos Notes`, for ChatGPT) under System
 Settings > Privacy & Security > Screen Recording. Only the Logos window is looked at, in memory, on
-this Mac. Everything else works without it. The first search after an installation takes about half a minute longer.
+this Mac. Looking up books, and reading a passage, page or dictionary entry, work without it. Reading by the name of a
+chapter or section needs it too, because Logos finds it by searching. The first search after an installation takes about half a minute longer.
 
 **For ChatGPT,** reading books is off until you turn it on. Then the text of what it reads goes to your ChatGPT account:
 
@@ -260,7 +270,7 @@ Parameters in **bold** are required.
 | `find_resources` | Lists books you own, those you use most first | `about`, `author`, `type`, `language`, `passage`, `limit` (10, at most 50) |
 | `search_library` | Searches the text of all your books | **`query`**, `resource`, `type`, `limit` (6, at most 30) |
 | `read_library` | One passage, page, entry, section or search result | `resource`, and one of `passage`, `page`, `headword`, `section` or `result`; `whole`, `footnotes`, `offset`, `maxCharacters` |
-| `compare_passage` | One passage in several Bibles or commentaries | **`passage`**, `resources`, `type`, `maxCharacters` |
+| `compare_library_passage` | One passage in several Bibles or commentaries | **`passage`**, `resources`, `type`, `maxCharacters` |
 
 `resource` is a title, an abbreviation such as `ESV`, an author or an ID. If several books fit, the
 answer lists them. A long text comes in parts; `offset` gets the next one.
@@ -321,11 +331,19 @@ For reading books:
 
 | Reason | Fix |
 |---|---|
-| `not_owned`, `several_books` | Choose from the books in the answer |
+| `not_owned` | You do not have this book. Nothing was read instead |
+| `not_certain`, `several_books` | Choose from the books in the answer. Two editions can have the same title |
 | `several_sections`, `no_section` | Choose a heading from the answer, or give a page |
+| `unknown_result` | The search is too long ago. Search again |
+| `no_time` | The answer would have come too late. Ask the same again: what was found is kept |
+| `not_read` | Logos did not show the text. Ask again |
+| `wrong_book`, `wrong_text` | What Logos showed was not certainly what was asked for, so it is not given. Open the link |
+| `bad_passage`, `unclear_place`, `unclear_book`, `too_wide`, `too_many` | The question has to be more exact. The answer says how |
+| `smart_search` | Set the search panel in Logos to **Precise** |
+| `mac_locked` | Unlock the Mac |
 | `no_such_index` | This book cannot be opened in that way. The answer says how it can |
 | `wrong_place` | The book does not have that place by itself. The answer says where it opened |
-| `in_use` | You were using Logos. Ask again |
+| `in_use` | You were using Logos. Ask again. If a tab of the reader stayed open, the next read closes it |
 | `other_desktop` | The Logos window is on another desktop (Space). Move it to the one in use |
 | `busy` | Too many places were asked for at once, or notes are being changed. Ask again in a moment |
 | `no_permission` | Allow Screen Recording, as [above](#read-your-books), and restart the app |
@@ -399,6 +417,13 @@ From 1.4.0 changes are made in the background, without any setting. To go back t
 1.3.0, first run `logos-notes work background` if you had chosen the foreground:
 1.3.0 does not accept a settings file that says so. Then install the 1.3.0 package.
 
+From 1.5.0 an assistant can read your books. After the upgrade, allow Screen Recording as
+[above](#read-your-books), and for ChatGPT turn reading on. To go back to 1.4.0, install the
+[1.4.0 package](https://github.com/stevewesthoek/LogosBibleSoftwareMCP/releases/tag/v1.4.0), run
+`logos-notes chatgpt install` again if you use ChatGPT, and start a new session. Settings, secrets and the journal stay
+as they are. The files that 1.5.0 adds (`library.json`, `library-usage.json`, `library-tab.json` and `reading.lock`)
+do nothing in 1.4.0 and can stay.
+
 If you used the create-only prototype, remove its registration
 (`claude mcp remove logos-note-writer`). Its settings keep working, and allow only
 creating notes until you run `logos-notes changes`.
@@ -422,6 +447,8 @@ creating notes until you run `logos-notes changes`.
 - Pictures without text, such as infographics, can be found but not read.
 - A chapter with parts is not returned as one text. The assistant reads the parts it needs, one by one.
 - Of two editions with exactly the same title, the answer asks which one you mean.
+- In a work of several volumes in one book, a page number can occur more than once. Check the place and the citation.
+- The daily limit is for one program at a time. If several assistants read at the same moment, it can be passed a little.
 - It can run at the same time as the study tools, but not while another program
   is clicking in Logos.
 
@@ -434,7 +461,10 @@ creating notes until you run `logos-notes changes`.
   Of the books you read, only the number of characters of the day is kept: no titles,
   questions or text.
 - Text from a book goes to the assistant that asked, and so to its company, like
-  anything else you share with it.
+  anything else you share with it. **It also stays in the history of that conversation.** Claude Code keeps its
+  conversations in files under `~/.claude/projects` on your Mac, for 30 days unless you set `cleanupPeriodDays`. ChatGPT keeps
+  them in your account until you delete them. This tool cannot remove them.
+- While a book is open, `library-tab.json` holds where its tab is, so that it can still be closed after a crash. It does not say which book.
 - An assistant that may run commands as you could still change these settings or
   operate your screen. Use a mode that asks before commands when that matters.
 - The endpoint for ChatGPT listens on this Mac only and answers nobody without the

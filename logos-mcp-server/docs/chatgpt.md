@@ -94,7 +94,7 @@ From version 1.5.0, the notes connection also has four tools that read the
 logos-notes library chatgpt on
 ```
 
-From then on, the text ChatGPT asks for goes to that account. To search inside books, also allow
+From then on, the text ChatGPT asks for goes to that account. To search inside books, or read by the name of a chapter, also allow
 `Logos Notes` under System Settings > Privacy & Security > Screen Recording. If ChatGPT
 does not see the new tools after an update, let it load the tools of the connection again. If the read-only connection
 is also on, ask for “my Logos library” or turn that connection off in the chat: ChatGPT can otherwise look in your notes instead.
@@ -131,7 +131,7 @@ With the notes connection:
 | Prompt | Expected tool |
 |---|---|
 | Which commentaries on Romans do I own in Logos? | `find_resources` |
-| Compare Romans 8:28 in my ESV, KJV and CSB. | `compare_passage` |
+| Compare Romans 8:28 in my ESV, KJV and CSB. | `compare_library_passage` |
 | What does my Lexham Bible Dictionary say about covenant? | `read_library` |
 | Where do my Logos books speak about the firstborn son? | `search_library`, then `read_library` |
 | Make a short study of these findings in Logos. | `create_bible_study`, after your approval |

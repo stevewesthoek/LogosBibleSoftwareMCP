@@ -7,15 +7,22 @@ An AI assistant can read the books you own in Logos, while you keep using your M
 ### Added
 
 - **Four library tools in the notes server**, which only read and need no approval: `find_resources`,
-  `search_library`, `read_library` and `compare_passage`. They work in the background, name books as people do,
+  `search_library`, `read_library` and `compare_library_passage`. They work in the background, name books as people do,
   and give the exact text with citation and link, or say why not. See the
   [guide](docs/notes-guide.md#read-your-books).
 - `logos-notes library` shows and changes the limits, and turns reading on for ChatGPT. For ChatGPT it is off at first.
-- Searching needs the Screen Recording permission of macOS. Everything else works without it.
+- **Every answer says what it leaves out:** results that were not looked at, parts, pages and verses that are missing,
+  footnotes, and lines that are uncertain.
+- Searching, and reading by the name of a chapter, need the Screen Recording permission of macOS. The rest works without it.
 
 ### Changed
 
-- A change to notes waits up to 30 seconds for a book that is being read.
+- A change to notes waits up to 30 seconds for a book that is being read. The answer with the number of the request
+  still comes within 45 seconds.
+
+### Fixed
+
+- The notes server ends in order when its client is suddenly gone, or asks twice. It finishes the change it is making first.
 
 ## 1.4.0 - 2026-12-26
 
