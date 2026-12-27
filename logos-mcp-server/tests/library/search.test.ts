@@ -29,7 +29,7 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-search-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: ReturnType<typeof page>; place?: string; opened?: string[] } = {}) {
+function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: ReturnType<typeof page>; place?: string; opened?: string[]; contents?: object } = {}) {
   const steps: string[] = [], asked: Record<string, string>[] = [], links: string[] = [];
   let clock = 0, followed = false;
   const special = (command: string) => change.answers?.[command]?.shift();
@@ -42,7 +42,7 @@ function fakeLogos(change: { answers?: Record<string, HelperReply[]>; text?: Ret
       if (answer) return answer;
       if (command === "open") { links.push(request.link); followed = false; return { ...done, tabs: OWN, away: "" }; }
       if (command === "tab") return { ...done, added: 1, mine: followed ? BOOK : SEARCH };
-      if (command === "read") return { ...done, place: change.place ?? "", pages: 1, sheets: [change.text ?? SHIPS] };
+      if (command === "read") return { ...done, ...(request.contents ? change.contents : {}), place: change.place ?? "", pages: 1, sheets: [change.text ?? SHIPS] };
       return done;
     },
     searcher: async (command, request = {}) => {
@@ -123,7 +123,26 @@ describe("the source text at a result", () => {
   it("is named by its own heading, and never by the one that was recognised", async () => {
     const text = sheet([[["On Ships", 14]], [["Seven ships left the harbour.", 12]]], "The Test Dictionary. (2020). Press.");
     const { reader } = fakeLogos({ text });
-    expect((await reader.readResult("ships", (await reader.search("ships")).results[1])).place).toBe("On Ships");
+    expect(await reader.readResult("ships", (await reader.search("ships")).results[1])).toMatchObject({ place: "On Ships", link: "logosres:LLS%3ADICT", linkOpens: "book" });
+  });
+
+  it("is the section with the heading that was found, also when its page starts in the section before", async () => {
+    const at = async (section: string) => {
+      const { reader, steps } = fakeLogos({ text: BREAD, place: "Page 12", opened: ["LLS:HAND"], contents: { section, under: ["More bread"] } });
+      const [first] = (await reader.search("bread")).results;
+      steps.length = 0;
+      return { text: await reader.readResult("bread", first, { scope: "section" }), followed: steps.includes("choose") };
+    };
+    const [{ heading }] = (await fakeLogos().reader.search("bread")).results;
+    expect(await at(heading)).toMatchObject({ followed: false, text: { section: heading, under: ["More bread"] } });
+    expect(await at("Of something else entirely")).toMatchObject({ followed: true });
+  });
+
+  it("comes with a link to the place that Logos named, and not to the search", async () => {
+    for (const [place, link] of [["Page 7", "ref=page.p_7"], ["Ezra 3:4", "ref=bible.Ezr3.4"], ["Ship", "hw=Ship"]]) {
+      const { reader } = fakeLogos({ place });
+      expect(await reader.readResult("ships", (await reader.search("ships")).results[1])).toMatchObject({ place, link: `logosres:LLS%3ADICT;${link}`, linkOpens: "place" });
+    }
   });
 
   it("keeps the place of the list when Logos names the verse before a chapter, and numbers the verses by it", async () => {

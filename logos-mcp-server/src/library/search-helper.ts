@@ -74,6 +74,8 @@ struct Part {
   }
 }
 
+func plain(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }) }
+
 switch command {
 // macOS needs half a minute for the first recognition by a new program. It is better spent before anything is open.
 case "prepare":
@@ -95,10 +97,11 @@ case "results", "choose":
   guard CGPreflightScreenCaptureAccess() else { cleanUp(); answer(["outcome": "no_permission", "detail": "Screen Recording is not allowed"]) }
   guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
   let query = value("query")
-  // The panel is the one with this query in its field. Its results are the text below that field.
+  guard !plain(query).isEmpty else { fail("a search needs a word") }
+  // The panel is the one with this query in its field. Logos leaves out quotation marks that make no difference. Its results are the text below that field.
   guard let (field, list, scope) = wait(8, { () -> (CGRect, CGRect, [String])? in
     let all = parts(mainWindow())
-    let fields = all.filter { role($0) == "AXTextField" && string($0, "AXValue") == query }.map(frame)
+    let fields = all.filter { role($0) == "AXTextField" && plain(string($0, "AXValue")) == plain(query) }.map(frame)
     guard fields.count == 1 else { return nil }
     let field = fields[0]
     guard let list = all.filter({ role($0) == "AXTextArea" }).map(frame).first(where: { $0.minX <= field.minX && $0.maxX >= field.maxX && $0.minY >= field.maxY - 1 && $0.minY < field.maxY + 40 && $0.height > 150 }) else { return nil }
@@ -153,7 +156,6 @@ case "results", "choose":
   }
   if command == "choose" {
     // The same search gives the same list. The last line of the result proves it, and then a click on the first one opens the book there.
-    func plain(_ text: String) -> String { String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }) }
     guard pages.count == most, let from = Double(value("from")), let to = Double(value("to")), from > 0, from < Double(list.height), pages[most - 1].contains(where: { line in
       guard let box = line["box"] as? [Double], let text = line["text"] as? String else { return false }
       return abs(box[1] + box[3] / 2 - to) < 8 && plain(text) == plain(value("line"))

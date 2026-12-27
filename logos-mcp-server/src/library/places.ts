@@ -20,24 +20,55 @@ export function bookLink(resourceId: string, place: BookPlace): string {
   }
 }
 
+/** The place that Logos itself names. Null when it names none. */
+export function shownPlace(shown: string): BookPlace | null {
+  const page = /^Page (\S+)$/.exec(shown);
+  if (page) return { kind: "page", page: page[1] };
+  try {
+    parseShown(shown);
+    return { kind: "bible", reference: numbered(shown) };
+  } catch {
+    return shown.trim() ? { kind: "headword", headword: shown.trim() } : null;
+  }
+}
+
 const plain = (text: string) => text.normalize("NFC").trim().toLowerCase();
 /** Without vowel points, accents and breathings. */
 const bare = (text: string) => plain(text.normalize("NFKD").replace(/[\u0300-\u036f\u0591-\u05c7]/g, "")).replace(/ς/g, "σ");
 
-/** A place in the Bible as Logos names it. A psalm can start at its title, which stands before the first verse. */
-export const parseShown = (shown: string) => parseReference(shown.replace(/:title\b/, ":1"));
+/** Some commentaries start or stop in the middle of a verse, as in "9:1–6a". */
+const HALF_VERSE = /([:–-]\d+)[a-d]\b/g;
+/** With numbers alone. A psalm can start at its title, which stands before the first verse. */
+const numbered = (shown: string) => shown.replace(/:title\b/, ":1").replace(HALF_VERSE, "$1");
+
+/** A place in the Bible as Logos names it. */
+export const parseShown = (shown: string) => parseReference(numbered(shown));
 
 /** Whether the place Logos names is the one that was asked for. Logos goes to a place nearby when a book lacks it. */
 export function isPlace(shown: string, wanted: BookPlace): boolean {
   if (wanted.kind === "page") return plain(shown) === plain(`Page ${wanted.page}`);
   // Hebrew and Greek may be asked for without points or accents. With them, they have to be the same.
   if (wanted.kind === "headword") return plain(shown) === plain(wanted.headword) || (/[\u0370-\u05ff\u1f00-\u1fff]/.test(wanted.headword) && plain(wanted.headword).replace(/ς/g, "σ") === bare(wanted.headword) && bare(shown) === bare(wanted.headword));
+  // Half a verse is not the verse. It goes on in the text after it, so it counts as a part of something longer.
+  if (numbered(shown) !== shown.replace(/:title\b/, ":1")) return false;
   try {
     const a = parseShown(shown), b = parseReference(wanted.reference);
     if (a.book !== b.book || a.chapter !== b.chapter || (a.verse ?? 1) !== (b.verse ?? 1)) return false;
     const last = (r: typeof a) => r.endChapter ?? r.chapter;
     // For whole chapters, Logos adds the number of the last verse.
     return last(a) === last(b) && (b.verse === undefined || (a.endVerse ?? a.verse) === (b.endVerse ?? b.verse));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the place Logos names is a longer passage with all of the wanted one in it. Many commentaries treat a few verses together. */
+export function coversPlace(shown: string, wanted: BookPlace): boolean {
+  if (wanted.kind !== "bible" || isPlace(shown, wanted)) return false;
+  try {
+    const a = parseShown(shown), b = parseReference(wanted.reference), last = 1000;
+    const start = (r: typeof a) => r.chapter * last + (r.verse ?? 1), end = (r: typeof a) => (r.endChapter ?? r.chapter) * last + (r.verse === undefined ? last - 1 : r.endVerse ?? r.verse);
+    return a.book === b.book && start(a) <= start(b) && end(a) >= end(b);
   } catch {
     return false;
   }

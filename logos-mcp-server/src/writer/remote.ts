@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// The separate endpoint through which ChatGPT can read notes and ask for
-// changes. It listens on this Mac only, answers nobody without a secret, and
+// The separate endpoint through which ChatGPT can read notes and books, and ask for
+// changes to notes. It listens on this Mac only, answers nobody without a secret, and
 // cannot approve anything: the owner's window is the same as for local clients.
+import { createLibrary, type Library } from "../library/library.js";
 import { startHttpTransport } from "../transports/start.js";
 import { CONNECTIONS, identify } from "./remote-access.js";
 import { ChangeRequests } from "./requests.js";
@@ -13,12 +14,12 @@ import { systemDeps } from "./system.js";
 export const REMOTE_PORT = 3124;
 export const REMOTE_PATH = "/mcp";
 
-export async function startRemote(dir: string, requests: ChangeRequests, port = REMOTE_PORT) {
+export async function startRemote(dir: string, requests: ChangeRequests, port = REMOTE_PORT, library?: Library) {
   return startHttpTransport(() => { throw new Error("unreachable"); }, {
     port, path: REMOTE_PATH,
     authorize: (request) => {
       const connection = identify(dir, request.headers.authorization);
-      return connection && (() => createNotesServer({ requests, source: CONNECTIONS[connection], remote: true }));
+      return connection && (() => createNotesServer({ requests, library, source: CONNECTIONS[connection], remote: true }));
     },
   });
 }
@@ -31,13 +32,14 @@ if (isProgram(import.meta.url)) {
   const dir = writerDir();
   const ending = new AbortController();
   const requests = new ChangeRequests(systemDeps(dir), ending.signal);
-  const http = await startRemote(dir, requests);
+  const library = createLibrary(dir);
+  const http = await startRemote(dir, requests, REMOTE_PORT, library);
   console.error(`Logos notes endpoint ready at http://127.0.0.1:${REMOTE_PORT}${REMOTE_PATH}`);
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.once(signal, () => {
       http.close();
       ending.abort();
-      void requests.idle().finally(() => process.exit(0));
+      void Promise.all([requests.idle(), library.close()]).finally(() => process.exit(0));
     });
   }
 }

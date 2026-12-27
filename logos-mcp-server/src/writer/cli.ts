@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The owner's command for turning changes on and off and choosing what is
 // allowed. The MCP servers offer none of this.
+import { isLimit, LIMITS, readLibrarySettings, saveLibrarySettings, usedToday } from "../library/limits.js";
 import { acquireLock, Journal, requireOldJournalSettled } from "./journal.js";
 import { findNotesDatabases, NotesDatabase } from "./notes-snapshot.js";
 import { PERMISSIONS, type Permission } from "./operations.js";
@@ -30,6 +31,9 @@ export const USAGE = `logos-notes: choose what AI assistants may change in your 
   chatgpt on | off            accept or refuse changes asked for by ChatGPT
   chatgpt connect NAME        make a new secret for "personal" or "business"
   chatgpt disconnect NAME     refuse that connection, for reading too
+  library                     show the limits for reading your books
+  library chatgpt on | off    let ChatGPT read your books, or not
+  library limit KIND NUMBER   change a limit: ${Object.entries(LIMITS).map(([kind, { start }]) => `${kind} (${start})`).join(", ")}
 
 Every change still needs your approval in a window on this Mac.`;
 
@@ -132,6 +136,24 @@ export async function runCli(args: string[], deps: CliDeps): Promise<number> {
       if (action !== "disconnect") return usage();
       revokeAccess(dir, name);
       print(`${CONNECTIONS[name]} is no longer accepted.`);
+      return 0;
+    }
+    case "library": {
+      const library = readLibrarySettings(dir), [action, what, amount] = rest;
+      if (action === "chatgpt" && rest.length === 2 && (what === "on" || what === "off")) saveLibrarySettings(dir, { ...library, chatgpt: what === "on" });
+      else if (action === "limit" && rest.length === 3 && isLimit(what)) {
+        const { least, most } = LIMITS[what], wanted = Number(amount);
+        if (!Number.isInteger(wanted) || wanted < least || wanted > most) {
+          print(`This limit can be from ${least} to ${most}. Nothing was changed.`);
+          return 1;
+        }
+        saveLibrarySettings(dir, { ...library, [what]: wanted });
+      } else if (rest.length) return usage();
+      const now = readLibrarySettings(dir);
+      print(`Assistants on this Mac can read your books. ChatGPT: ${now.chatgpt ? "ON" : "off"}`);
+      print(`Limit answer:     ${now.answer} characters of book text`);
+      print(`Limit comparison: ${now.comparison} books`);
+      print(`Limit day:        ${now.day} characters of book text, ${usedToday(dir)} used today`);
       return 0;
     }
     case "review": {

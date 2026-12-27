@@ -62,7 +62,7 @@ describe("what can change notes, and what cannot", () => {
       env: { PATH: process.env.PATH ?? "", HOME: home, LOGOS_MCP_TRANSPORT: "http", LOGOS_MCP_HTTP_PORT: "0" },
     }));
     try {
-      expect((await client.listTools()).tools).toHaveLength(16);
+      expect((await client.listTools()).tools).toHaveLength(20);
       const made = await client.callTool({ name: "create_note", arguments: { notebook: "N", text: "x" } });
       expect(made.structuredContent).toMatchObject({ state: "refused", reason: "disabled" });
       expect(readdirSync(home)).toEqual([]);

@@ -1,0 +1,457 @@
+import { randomBytes } from "crypto";
+import { Stop } from "../writer/types.js";
+import { findBooks, type BookQuery, type FoundBook } from "./books.js";
+import { countUse, readLibrarySettings, usedToday, type LibrarySettings } from "./limits.js";
+import { bookLink, type BookPlace } from "./places.js";
+import { createReader, type Heading, type LibraryReader, type LibrarySearch, type ReadText, type ResultText } from "./reader.js";
+import { likeness, type SearchResult } from "./results.js";
+
+export interface LibraryDeps {
+  reader: Pick<LibraryReader, "read" | "search" | "readResult" | "headings">;
+  /** The owner's books that fit. */
+  books: (query: BookQuery) => FoundBook[];
+  settings: () => LibrarySettings;
+  /** Characters of book text that were given today. */
+  used: () => number;
+  count: (characters: number) => void;
+  now: () => number;
+}
+
+/** A refusal that says which books or sections the assistant can choose from. */
+export class Unclear extends Stop {
+  constructor(code: string, message: string, readonly choices: object[]) {
+    super(code, message);
+  }
+}
+
+export interface FindRequest { about?: string; author?: string; type?: string; language?: string; passage?: string; limit?: number }
+export interface SearchRequest { query: string; resource?: string; type?: string; limit?: number }
+export interface ReadRequest {
+  resource?: string;
+  passage?: string; page?: string; headword?: string; section?: string; result?: string;
+  whole?: boolean; footnotes?: boolean; offset?: number; maxCharacters?: number;
+}
+export interface CompareRequest { passage: string; resources?: string[]; type?: string; maxCharacters?: number }
+
+const ALL = 100_000;
+const FIND = 10, FOUND = 6, CHOICES = 8, COMPARED = 3;
+const KEPT_TEXTS = 30, KEPT_SEARCHES = 30;
+/** One screen of the list has about 6 results. */
+const PER_SCREEN = 5, SCREENS = 6, FILTERED_SCREENS = 8;
+/** Reads and searches that may wait for each other. With more, the last would come after the client gave up. */
+const AT_ONCE = 4;
+/** Clients give up on a call after about a minute. No book is started after this. */
+const START_WITHIN_MS = 28_000;
+
+/** What people call a type, and what Logos calls it. */
+const TYPES: Record<string, RegExp> = {
+  bible: /^(Interlinear )?Bible$/, commentary: /Commentary|Study Bible|Bible Notes/, dictionary: /Dictionary|Encyclopedia|Glossary/, lexicon: /Lexicon/,
+};
+const ofType = (type: string) => {
+  const wanted = type.trim().toLowerCase(), known = TYPES[wanted.replace(/s$/, "").replace(/ie$/, "y")] ?? TYPES[wanted];
+  return (book: FoundBook) => (known ? known.test(book.type) : book.type.toLowerCase().includes(wanted));
+};
+
+const plain = (text: string) => text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? "";
+const solid = (text: string) => plain(text).replace(/ /g, "");
+const card = ({ title, authors, abbreviation, resourceId }: FoundBook) => ({ title, ...(abbreviation ? { abbreviation } : {}), ...(authors ? { authors } : {}), id: resourceId });
+
+/**
+ * The one book that a name means. An abbreviation has to be that of the book, so
+ * that NASB is never taken for another edition. Other names may leave words out.
+ *
+ * @throws Unclear when no book, or more than one, has this name.
+ */
+export function pickBook(name: string, books: FoundBook[]): FoundBook {
+  const wanted = plain(name), short = solid(name), words = wanted.split(" ").filter(Boolean);
+  const main = (title: string) => plain(title.replace(/\([^)]*\)/g, " ").split(/: /)[0]).replace(/^the /, "");
+  const initials = (title: string) => (/\(/.test(title) ? "" : plain(title).split(" ").filter((word) => !["the", "of", "and", "a"].includes(word)).map((word) => word[0]).join(""));
+  const abbreviated = words.length <= 2 && /^[\p{Lu}\p{N} .-]{2,12}$/u.test(name.trim());
+  const all = ({ title, authors, abbreviation }: FoundBook) => plain(`${title} ${authors} ${abbreviation}`).split(" ");
+  const ways: ((book: FoundBook) => boolean)[] = [
+    (book) => book.resourceId.toLowerCase() === name.trim().toLowerCase(),
+    (book) => (book.abbreviation !== "" && solid(book.abbreviation) === short) || plain(book.title) === wanted,
+    (book) => words.length === 1 && short.length > 2 && initials(book.title) === short,
+    ...(abbreviated ? [] : [
+      (book: FoundBook) => main(book.title) === wanted.replace(/^the /, ""),
+      // “The King James” is the King James Version, and not the New King James Version.
+      (book: FoundBook) => main(book.title).replace(/ (?:version|bible|translation)$/, "") === wanted.replace(/^the /, ""),
+      (book: FoundBook) => { const own = all(book); return words.every((word) => own.includes(word)); },
+    ]),
+  ];
+  for (const fits of short ? ways : []) {
+    const found = books.filter(fits);
+    if (found.length === 1) return found[0];
+    if (found.length) throw new Unclear("several_books", `${found.length} books in the library fit “${name}”. Ask for one of them by its id${found.length > CHOICES ? ", or name it more exactly" : ""}.`, found.slice(0, CHOICES).map(card));
+  }
+  const near = books.map((book) => ({ book, score: abbreviated ? Number(plain(book.abbreviation).split(" ").includes(short) || initials(book.title.replace(/[()]/g, "")).startsWith(short)) : words.filter((word) => word.length > 3 && all(book).includes(word)).length }));
+  const close = near.filter(({ score }) => score > 0).sort((a, b) => b.score - a.score).slice(0, 5).map(({ book }) => card(book));
+  throw new Unclear("not_owned", `No book in the library is certainly “${name}”. ${close.length ? "Nothing was read in its place. The closest ones are listed." : "Use find_resources to see what there is."}`, close);
+}
+
+const TOGETHER = "This book treats the passage together with the verses around it. The text starts where that part starts.";
+/** Headings below a section that one answer names. */
+const PARTS = 40;
+
+const FIGURES = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
+/** “Chapter Three” is chapter 3. */
+const inFigures = (text: string) => plain(text).replace(/^(chapter|part) (\w+)/, (all, kind, word) => (FIGURES.includes(word) ? `${kind} ${FIGURES.indexOf(word) + 1}` : all));
+/** The headings with all of these words, those with nothing else first. Numbers have to be the same: chapter 1 is not chapter 11. */
+function headingsLike(words: string, headings: Heading[]): Heading[] {
+  const wanted = inFigures(words), all = wanted.split(" "), number = /^(?:chapter |part )?(\d+)$/.exec(wanted)?.[1];
+  const same = headings.filter(({ title }) => inFigures(title) === wanted);
+  if (same.length) return same;
+  // “9. Title” is chapter 9 too, but “Psalm 9” is not.
+  const numbered = number ? headings.filter(({ title }) => new RegExp(wanted.startsWith("part") ? `^${wanted}(?: |$)` : `^(?:chapter )?${number}(?: |$)`).test(inFigures(title))) : [];
+  return numbered.length ? numbered : headings.filter(({ title }) => { const own = inFigures(title).split(" "); return all.every((word) => own.includes(word)); });
+}
+const highest = (headings: Heading[]) => { const top = headings.filter(({ level }) => level === 0); return (top.length > 2 ? top : headings).slice(0, PARTS); };
+
+/** A piece of a text, up to the end of a line, sentence or word. */
+export function cut(text: string, from: number, most: number): { text: string; to: number } {
+  if (text.length - from <= most) return { text: text.slice(from), to: text.length };
+  const piece = text.slice(from, from + most), least = most * 0.6;
+  const line = piece.lastIndexOf("\n"), sentence = Math.max(...[". ", "? ", "! ", "” "].map((end) => piece.lastIndexOf(end))), space = piece.lastIndexOf(" ");
+  const to = line > least ? line + 1 : sentence > least ? sentence + 2 : space > 0 ? space + 1 : /[\ud800-\udbff]$/.test(piece) ? most - 1 : most;
+  return { text: piece.slice(0, to), to: from + to };
+}
+
+const placeName = (place?: BookPlace) => (!place ? undefined : place.kind === "bible" ? place.reference : place.kind === "page" ? `page ${place.page}` : place.headword);
+
+const LANGUAGES = new Intl.DisplayNames("en", { type: "language" });
+const languagesOf = (book: FoundBook) => [...new Set([...book.languages.split(/[\s,]+/), ...book.opensAt.headword])].filter(Boolean);
+/** By code or English name. A Hebrew lexicon is a book in English with entries in Hebrew, and counts as both. */
+function inLanguage(language: string): (book: FoundBook) => boolean {
+  const asked = language.trim().toLowerCase(), code = ({ grc: "el", hbo: "he" } as Record<string, string>)[asked] ?? asked;
+  const named = (own: string) => { try { return LANGUAGES.of(own)?.toLowerCase() === code; } catch { return false; } };
+  return (book) => languagesOf(book).some((own) => own.toLowerCase() === code || named(own));
+}
+
+/** The owner's library, as assistants may use it: only reading, by the names people use, and within limits. */
+export class Library {
+  private readonly texts = new Map<string, Promise<ReadText | ResultText>>();
+  private readonly searches = new Map<string, { query: string; results: SearchResult[] }>();
+  private readonly headings = new Map<string, Heading[]>();
+  private readonly working = new Set<Promise<unknown>>();
+  private closed = false;
+  constructor(private readonly deps: LibraryDeps) {}
+
+  settings(): LibrarySettings {
+    return this.deps.settings();
+  }
+
+  /** Starts nothing new, and resolves when Logos is as it was. */
+  async close(): Promise<void> {
+    this.closed = true;
+    while (this.working.size) await Promise.allSettled([...this.working]);
+  }
+
+  find({ about, author, type, language, passage, limit = FIND }: FindRequest): object {
+    if (![about, author, type, language, passage].some((part) => part?.trim())) throw new Stop("too_wide", "Say what to look for: a title or subject, an author, a type, a language or a passage.");
+    let found = this.books({ about, author, passage });
+    if (about) {
+      // Logos does not look at abbreviations.
+      const named = this.books({ author, passage }).filter((book) => book.abbreviation && solid(book.abbreviation) === solid(about));
+      found = [...named, ...found.filter((book) => !named.some((other) => other.resourceId === book.resourceId))];
+    }
+    if (type) found = found.filter(ofType(type));
+    if (language) found = found.filter(inLanguage(language));
+    return {
+      kind: "metadata", found: found.length,
+      resources: found.slice(0, limit).map((book) => ({ ...card(book), type: book.type, languages: languagesOf(book).join(" "), opensBy: [...(book.opensAt.passage ? ["passage"] : []), ...(book.opensAt.page ? ["page"] : []), ...(book.opensAt.headword.length ? ["headword"] : [])] })),
+      ...(found.length > limit ? { more: `Only the first ${limit}, those the owner uses most. Ask more exactly, or raise the limit.` } : {}),
+    };
+  }
+
+  async search({ query, resource, type, limit = FOUND }: SearchRequest): Promise<object> {
+    const books = resource ? [pickBook(resource, this.readable())] : type ? this.books({}).filter(ofType(type)) : null;
+    const allowed = books && new Set(books.map((book) => book.resourceId));
+    if (allowed && !allowed.size) throw new Stop("not_owned", `The library has no books of the type “${type}”.`);
+    const list = await this.work(() => this.deps.reader.search(query, { screens: allowed ? FILTERED_SCREENS : Math.min(SCREENS, Math.ceil(limit / PER_SCREEN)) }));
+    const fitting = list.results.filter((result) => !allowed || (result.resourceId !== null && allowed.has(result.resourceId)));
+    const id = this.keepSearch(list.query, list.results), shown = fitting.slice(0, limit);
+    return {
+      kind: "approximate_snippets", note: "Not book text. Headings, snippets and places were recognised from the screen. They show where to read and must not be quoted. Read one with read_library and its result.",
+      query: list.query, searched: list.scope, ...(books && resource ? { onlyIn: books[0].title } : type ? { onlyIn: type } : {}),
+      found: list.total ?? "more than Logos lists", looked: list.results.length,
+      results: shown.map((result) => ({
+        result: `${id}-${result.rank}`, title: result.title, ...(result.resourceId ? {} : { bookUncertain: true }), heading: result.heading, snippet: result.snippet.text,
+        ...(result.places.length ? { place: placeName(result.places[0]) } : {}), ...(result.link ? { link: result.link } : {}),
+      })),
+      ...(shown.length ? {} : { hint: allowed && list.results.length ? "None of the results that were looked at is from these books. Use rarer words, or a phrase in quotation marks." : "Use a few key words from the books, not a question. Try other words, or fewer." }),
+      ...(list.unread || !list.joined ? { incomplete: "A part of the list could not be read." } : {}), ...this.untidy(list.tidied),
+    };
+  }
+
+  async read(request: ReadRequest): Promise<object> {
+    const { resource, passage, page, headword, section, result, whole = false, footnotes = false, maxCharacters } = request;
+    const places = [passage, page, headword, section, result].filter((part) => part !== undefined);
+    if (places.length !== 1) throw new Stop("unclear_place", "Give exactly one of passage, page, headword, section or result.");
+    const settings = this.settings(), room = this.room(settings, maxCharacters);
+    let chosen: string | undefined, text: ReadText | ResultText;
+    if (result !== undefined) text = await this.readResult(result, whole);
+    else {
+      if (!resource && !passage) throw new Stop("unclear_book", "Name the book in resource. Without one, only a Bible passage can be read.");
+      const book = resource ? pickBook(resource, this.readable()) : this.usual(ofType("bible"), passage!, 1)[0];
+      if (!resource) chosen = `No book was named, so this is the owner's most used Bible: ${book.title}.`;
+      text = section !== undefined ? await this.readSection(book, section) : await this.readPlace(book, placeIn(book, { passage, page, headword }), whole);
+    }
+    const all = footnotes && text.notes.length ? `${text.text}\n\n[Footnotes]\n${text.notes.join("\n")}` : text.text;
+    // Of a search result, the part around the words that were found is enough at first.
+    const context = "context" in text && !whole && section === undefined && request.offset === undefined ? text.context : null;
+    const from = context === null ? Math.min(request.offset ?? text.from, all.length) : Math.max(0, all.indexOf(context));
+    const piece = cut(all, from, context === null ? room : Math.min(room, context.length)), wanted = passage?.trim();
+    this.deps.count(piece.text.length);
+    return {
+      ...this.source(text), ...(chosen ? { chosen } : {}), ...(text.wider ? { askedFor: wanted, note: TOGETHER } : {}),
+      text: piece.text,
+      ...(from > 0 || piece.to < all.length ? { part: { from, to: piece.to, of: all.length } } : {}),
+      ...(piece.to < all.length ? { next: `Call again with the same place and offset ${piece.to} for more${from > 0 && request.offset === undefined ? ", or offset 0 for the start" : ""}.` } : {}),
+      ...(text.pages.read < text.pages.total ? { unread: `Only the first ${text.pages.read} of ${text.pages.total} printed pages of this place were read. Ask for a later page or passage to go on.` } : {}),
+      ...this.below(text),
+      ...(!footnotes && text.notes.length ? { footnotesLeftOut: text.notes.length } : {}),
+      ...this.doubts(text),
+    };
+  }
+
+  async compare({ passage, resources, type = "bible", maxCharacters }: CompareRequest): Promise<object> {
+    const settings = this.settings(), room = this.room(settings, maxCharacters), started = this.deps.now(), place: BookPlace = { kind: "bible", reference: passage.trim() };
+    if (resources && resources.length > settings.comparison) throw new Stop("too_many", `One comparison can have ${settings.comparison} books. Make more than one.`);
+    const unavailable: object[] = [], books: FoundBook[] = [], owned = this.readable();
+    for (const name of resources ?? []) {
+      try {
+        const book = pickBook(name, owned);
+        placeIn(book, { passage });
+        if (!books.includes(book)) books.push(book);
+      } catch (error) {
+        unavailable.push({ asked: name, ...refusal(error) });
+      }
+    }
+    if (!resources?.length) books.push(...this.usual(ofType(type), passage, Math.min(COMPARED, settings.comparison)));
+    const texts: ReadText[] = [], later: string[] = [];
+    for (const book of books) {
+      if (this.closed || this.deps.now() - started > START_WITHIN_MS) { later.push(book.title); continue; }
+      try {
+        texts.push(await this.readPlace(book, place, false));
+      } catch (error) {
+        unavailable.push({ asked: book.title, ...refusal(error) });
+        // These would stop the other books too.
+        if (error instanceof Stop && ["in_use", "other_desktop", "busy"].includes(error.code)) { later.push(...books.slice(books.indexOf(book) + 1).map(({ title }) => title)); break; }
+      }
+    }
+    // Short texts leave their room to the longer ones.
+    let left = room;
+    const share = new Map<ReadText, number>();
+    const size = (text: ReadText) => text.text.length - text.from;
+    [...texts].sort((a, b) => size(a) - size(b)).forEach((text, i, sorted) => { const own = Math.min(size(text), Math.floor(left / (sorted.length - i))); share.set(text, own); left -= own; });
+    const shown = texts.map((text) => ({ text, piece: cut(text.text, text.from, share.get(text)!) }));
+    this.deps.count(shown.reduce((sum, { piece }) => sum + piece.text.length, 0));
+    return {
+      kind: "source_text", passage: place.reference, ...(resources?.length ? {} : { chosen: `No books were named, so these are the ones of this type that the owner uses most.` }),
+      texts: shown.map(({ text, piece }) => ({
+        ...this.source(text, false), ...(text.wider ? { note: TOGETHER } : {}), text: piece.text,
+        ...(text.from > 0 || piece.to < text.text.length ? { part: { from: text.from, to: piece.to, of: text.text.length } } : {}),
+        ...(piece.to < text.text.length ? { next: `read_library with this id, passage ${place.reference} and offset ${piece.to}` } : {}),
+        ...(text.notes.length ? { footnotesLeftOut: text.notes.length } : {}), ...this.doubts(text),
+      })),
+      ...(unavailable.length ? { unavailable } : {}),
+      ...(later.length ? { notYetRead: later, next: "There was no time for these. Call again with the same request: what was read is kept." } : {}),
+    };
+  }
+
+  private books(query: BookQuery): FoundBook[] {
+    return this.deps.books({ ...query, limit: ALL });
+  }
+
+  /** Recordings have the names of books, and no text. */
+  private readable(): FoundBook[] {
+    return this.books({}).filter((book) => !/^Media$|^Interactive/.test(book.type));
+  }
+
+  /** The books of a type that the owner uses most, among those that have the passage. */
+  private usual(fits: (book: FoundBook) => boolean, passage: string, most: number): FoundBook[] {
+    const covering = new Set(this.books({ passage }).map((book) => book.resourceId));
+    const found = this.books({}).filter((book) => fits(book) && book.opensAt.passage && covering.has(book.resourceId)).slice(0, most);
+    if (!found.length) throw new Stop("not_owned", `The library has no such book on ${passage}.`);
+    return found;
+  }
+
+  private room({ answer, day }: LibrarySettings, wanted = answer): number {
+    const left = day - this.deps.used();
+    if (left <= 0) throw new Stop("daily_limit", `Today's limit of ${day} characters of book text is reached. The owner can change it with "logos-notes library limit day NUMBER".`);
+    return Math.min(wanted, answer, left);
+  }
+
+  private source(text: ReadText, kind = true): object {
+    return { ...(kind ? { kind: text.kind } : {}), title: text.title, id: text.resourceId, ...(text.place ? { place: text.place } : {}), ...(text.section && text.section !== text.place ? { section: text.section } : {}), citation: text.citation, link: text.link, ...(text.linkOpens === "book" ? { linkOpens: "the book, not this place" } : {}) };
+  }
+
+  /** An introduction may not pass for the whole article or chapter. */
+  private below({ under }: ReadText): object {
+    if (!under?.length) return {};
+    return { onlyTheStart: "This is only the text directly under this heading. The parts below it are not in it. Read those you need by section.", parts: [...under.slice(0, PARTS), ...(under.length > PARTS ? [`And ${under.length - PARTS} more.`] : [])] };
+  }
+
+  private doubts(text: ReadText | ResultText): object {
+    const uncertain = text.uncertain.slice(0, 4).map((line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line));
+    if (text.uncertain.length > 4) uncertain.push(`And ${text.uncertain.length - 4} more lines.`);
+    if ("matched" in text && !text.matched) uncertain.push("The words of the search result were not recognised in this text. Only the place says that it is this result.");
+    return { ...(uncertain.length ? { uncertain } : {}), ...this.untidy(text.tidied) };
+  }
+  private untidy(tidied: boolean): object {
+    return tidied ? {} : { notice: "Logos could not be left exactly as it was. A tab may still be open." };
+  }
+
+  private readPlace(book: FoundBook, place: BookPlace, whole: boolean): Promise<ReadText> {
+    return this.keep(`${book.resourceId} ${whole} ${JSON.stringify(place)}`, async () => {
+      const read = () => this.deps.reader.read(book.resourceId, place, { scope: whole ? "section" : "place" });
+      try {
+        return await this.again(read);
+      } catch (error) {
+        // The owner can still go there.
+        throw error instanceof Stop && !(error instanceof Unclear) ? Object.assign(error, { link: linkTo(book, place) }) : error;
+      }
+    }) as Promise<ReadText>;
+  }
+
+  private readResult(handle: string, whole = false): Promise<ResultText> {
+    const [, id, rank] = /^(\w+)-(\d+)$/.exec(handle.trim()) ?? [], search = this.searches.get(id), found = search?.results.find((result) => result.rank === Number(rank));
+    if (!search || !found) throw new Stop("unknown_result", "This search result is no longer known. Search again, and use the result that is given then.");
+    return this.keep(`result ${id}-${rank} ${whole}`, () => this.deps.reader.readResult(search.query, found, whole ? { scope: "section" } : {})) as Promise<ResultText>;
+  }
+
+  /** A chapter or section by its heading, which Logos finds in all books at once. */
+  private async readSection(book: FoundBook, heading: string): Promise<ResultText> {
+    const words = heading.replace(/["“”:]/g, " ").replace(/\s+/g, " ").trim();
+    if (!/[\p{L}\p{N}]/u.test(words)) throw new Stop("unclear_place", "Give the heading of the chapter or section, or a few words of it.");
+    // “Chapter 9” or “Introduction” is a heading of many books, so a search finds those of others first. The book itself knows what it calls it.
+    const short = words.split(" ").length < 3;
+    let found = short ? null : await this.findHeading(book, words), listed: Heading[] = [];
+    if (!found?.own.length) {
+      listed = await this.headingsOf(book);
+      const fitting = headingsLike(words, listed);
+      if (fitting.length > 1) throw new Unclear("several_sections", `More than one heading in “${book.title}” fits “${heading}”. Ask for one of these.`, fitting.slice(0, CHOICES).map(({ title }) => ({ section: title })));
+      if (fitting.length) {
+        // The list of headings can add the author of a chapter, which the page has apart.
+        const title = fitting[0].title.replace(/ *\([^)]*\)$/, "") || fitting[0].title, rest = title.split(/: (.+)/)[1];
+        found = await this.findHeading(book, title);
+        // The book itself can print “Chapter 9” on a line of its own.
+        if (!found.own.length && rest) found = await this.findHeading(book, rest);
+      }
+      // Many chapters have a “Conclusion”. With words from the title of the book, the search finds those of this book first.
+      if (!found?.own.length) found = await this.findHeading(book, words, true);
+      if (!found.own.length && short && !fitting.length) found = await this.findHeading(book, words);
+    }
+    const { list, own } = found!;
+    if (!own.length && listed.length) throw new Unclear("no_section", `“${book.title}” has no heading “${heading}” that can be opened. Its highest headings are in choices. Ask for one of them, or give a page.`, highest(listed).map(({ title }) => ({ section: title })));
+    if (!own.length) throw new Stop("no_section", `${list.total !== null && list.results.length >= list.total ? "No" : "Among the results that Logos lists first, no"} heading in “${book.title}” has “${words}”. Give the exact words of the heading, or use search_library with this resource, or a page.`);
+    const exact = own.filter((result) => likeness(result.heading, list.query.replace(/^heading:/, "").replace(/ AND .*$/, "")) > 0.9), [first, ...others] = exact.length ? exact : own, id = this.keepSearch(list.query, list.results);
+    const page = ({ places }: SearchResult) => places.reduce((n, place) => (place.kind === "page" ? Number(place.page) || n : n), 0);
+    if (others.length) throw new Unclear("several_sections", `More than one heading in “${book.title}” has “${words}”. Read one of these with its result.`, [first, ...others].sort((a, b) => page(a) - page(b)).slice(0, 2 * CHOICES).map((result) => ({ result: `${id}-${result.rank}`, heading: result.heading, ...(result.places.length ? { place: placeName(result.places[0]) } : {}) })));
+    return this.readResult(`${id}-${first.rank}`, true);
+  }
+
+  private async findHeading(book: FoundBook, heading: string, near = false): Promise<{ list: LibrarySearch; own: SearchResult[] }> {
+    const telling = [...new Set(plain(book.title.split(": ")[0]).match(/\p{L}{4,}/gu) ?? [])].sort((a, b) => b.length - a.length).slice(0, 2);
+    const words = heading.replace(/["“”:]/g, " ").replace(/\s+/g, " ").trim(), title = near && telling.length ? ` AND ${telling.length > 1 ? `(${telling.join(" OR ")})` : telling[0]}` : "";
+    const list = await this.work(() => this.deps.reader.search(`heading:"${words}"${title}`, { screens: FILTERED_SCREENS }));
+    return { list, own: list.results.filter((result) => result.resourceId === book.resourceId) };
+  }
+
+  /** Now and then Logos does not answer in the background. Once more, in the same way, is enough. */
+  private again<T>(read: () => Promise<T>): Promise<T> {
+    return read().catch((error) => { if (this.closed || !(error instanceof Stop) || error.code !== "not_read") throw error; return read(); });
+  }
+
+  /** Empty when Logos does not list them. The section can still be found by a search. */
+  private async headingsOf(book: FoundBook): Promise<Heading[]> {
+    const kept = this.headings.get(book.resourceId);
+    if (kept) return kept;
+    try {
+      const list = await this.work(() => this.again(() => this.deps.reader.headings(book.resourceId)));
+      this.headings.set(book.resourceId, list);
+      trim(this.headings, KEPT_TEXTS);
+      return list;
+    } catch (error) {
+      if (error instanceof Stop && ["not_read", "wrong_book"].includes(error.code)) return [];
+      throw error;
+    }
+  }
+
+  private keepSearch(query: string, results: SearchResult[]): string {
+    const id = randomBytes(3).toString("hex");
+    this.searches.set(id, { query, results });
+    trim(this.searches, KEPT_SEARCHES);
+    return id;
+  }
+
+  /** Reads once. The same question soon after, or at the same time, gets the same text. It is kept in memory only. */
+  private keep(key: string, read: () => Promise<ReadText | ResultText>): Promise<ReadText | ResultText> {
+    const kept = this.texts.get(key);
+    if (kept) return kept;
+    const text = this.work(read);
+    this.texts.set(key, text);
+    trim(this.texts, KEPT_TEXTS);
+    text.catch(() => this.texts.delete(key));
+    return text;
+  }
+
+  private work<T>(start: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Stop("closing", "This server is ending."));
+    if (this.working.size >= AT_ONCE) return Promise.reject(new Stop("busy", `Logos shows one place at a time, and ${AT_ONCE} are already waiting. Ask for this one again when those have come.`));
+    const work = start();
+    this.working.add(work);
+    const done = () => void this.working.delete(work);
+    work.then(done, done);
+    return work;
+  }
+}
+
+function trim(map: Map<string, unknown>, most: number): void {
+  for (const key of map.keys()) if (map.size > most) map.delete(key); else return;
+}
+
+function linkTo(book: FoundBook, place: BookPlace): string | undefined {
+  try {
+    return bookLink(book.resourceId, place);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The place in the way that this book is indexed, or the reason that it cannot be opened so. */
+function placeIn({ title, opensAt }: FoundBook, { passage, page, headword }: { passage?: string; page?: string; headword?: string }): BookPlace {
+  const ways = [...(opensAt.passage ? ["passage"] : []), ...(opensAt.page ? ["page"] : []), ...(opensAt.headword.length ? ["headword"] : [])];
+  const refuse = (what: string) => new Stop("no_such_index", `“${title}” cannot be opened by ${what}. ${ways.length ? `It can by ${ways.join(" or ")}, by` : "Use"} section, or by a result of search_library.`);
+  if (passage !== undefined) {
+    if (!opensAt.passage) throw refuse("passage");
+    const place = { kind: "bible" as const, reference: passage.trim() };
+    try {
+      bookLink("x", place);
+    } catch {
+      throw new Stop("bad_passage", `“${passage}” is not understood as a Bible passage. Write it like Romans 8:28-30 or Psalm 23.`);
+    }
+    return place;
+  }
+  if (page !== undefined) {
+    if (!opensAt.page) throw refuse("page");
+    return { kind: "page", page: page.trim().replace(/^(p|pp|page)\.? ?(?=[\divxlc])/i, "") };
+  }
+  if (!opensAt.headword.length) throw refuse("headword");
+  return { kind: "headword", headword: headword!.trim() };
+}
+
+/** Why something was not done, as assistants see it. */
+export function refusal(error: unknown): { reason: string; message: string; choices?: object[]; link?: string } {
+  if (!(error instanceof Stop)) return { reason: "error", message: error instanceof Error ? error.message : "The library could not be read." };
+  const { link } = error as { link?: string };
+  return { reason: error.code, message: error.message, ...(error instanceof Unclear && error.choices.length ? { choices: error.choices } : {}), ...(link ? { link } : {}) };
+}
+
+/** The library on this Mac. */
+export function createLibrary(dir: string): Library {
+  return new Library({
+    reader: createReader(dir), books: findBooks, now: Date.now,
+    settings: () => readLibrarySettings(dir), used: () => usedToday(dir), count: (characters) => countUse(dir, characters),
+  });
+}

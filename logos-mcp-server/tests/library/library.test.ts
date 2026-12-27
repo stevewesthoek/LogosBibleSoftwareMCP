@@ -1,0 +1,406 @@
+import type { AddressInfo } from "net";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FoundBook } from "../../src/library/books.js";
+import { cut, Library, pickBook, type LibraryDeps } from "../../src/library/library.js";
+import { countUse, librarySettingsPath, readLibrarySettings, saveLibrarySettings, usedToday, type LibrarySettings } from "../../src/library/limits.js";
+import type { BookPlace } from "../../src/library/places.js";
+import type { ReadText } from "../../src/library/reader.js";
+import type { SearchResult } from "../../src/library/results.js";
+import { grantAccess } from "../../src/writer/remote-access.js";
+import { startRemote } from "../../src/writer/remote.js";
+import { createNotesServer } from "../../src/writer/server.js";
+import type { ChangeRequests } from "../../src/writer/requests.js";
+import { Stop } from "../../src/writer/types.js";
+
+// Every text and most titles here are made up.
+const book = (id: string, title: string, abbreviation: string, type: string, opensBy: string, authors = ""): FoundBook => ({
+  kind: "metadata", resourceId: `LLS:${id}`, title, abbreviation, authors, type, languages: "en",
+  opensAt: { passage: opensBy.includes("p"), page: opensBy.includes("#"), headword: opensBy.includes("h") ? ["en"] : [] },
+});
+const BOOKS = [
+  book("ONE", "First Test Version", "FTV", "Bible", "p"),
+  book("TWO", "Second Test Bible (2020)", "STB 2020", "Bible", "p"),
+  book("THREE", "The Third Test Version", "", "Bible", "p"),
+  book("FOUR", "Fourth Test Version", "4TV", "Bible", "p"),
+  book("NEWER", "New First Test Version", "", "Bible", "p"),
+  book("AUDIO", "First Test Version Audio", "", "Media", "p"),
+  book("COMM", "A Commentary on Ships: Sailing Through Romans", "", "Commentary", "p#", "Sailor, Ann"),
+  book("ROM1", "Romans", "", "Commentary", "p#", "Baker, B."),
+  book("ROM2", "Romans", "", "Commentary", "p#", "Carter, C."),
+  book("DICT", "Harbour Dictionary", "HD", "Encyclopedia", "h"),
+  { ...book("LEX", "Shipwords", "", "Lexicon", ""), opensAt: { passage: false, page: false, headword: ["he"] } },
+  book("PLAIN", "Bread and Olives", "", "Book", "", "Miller, M."),
+];
+const result = (rank: number, id: string | null, heading: string, place?: BookPlace): SearchResult => ({
+  rank, heading, snippet: { kind: "approximate_snippet", text: `snlppet ${rank}` }, source: "", hits: 1, resourceId: id && `LLS:${id}`, candidates: [], title: BOOKS.find((b) => b.resourceId === `LLS:${id}`)?.title ?? "Unclear",
+  places: place ? [place] : [], link: place ? `logosres:${id}` : null, at: { screen: 0, from: 1, to: 2, line: "" },
+});
+
+let settings: LibrarySettings, used: number, clock: number, calls: string[], texts: Record<string, Partial<ReadText> | Stop>, list: { results: SearchResult[]; total: number | null }, headings: { title: string; level: number }[];
+beforeEach(() => {
+  settings = { chatgpt: false, answer: 12_000, comparison: 6, day: 500_000 };
+  [used, clock, calls, texts, headings] = [0, 0, [], {}, []];
+  list = { total: 3, results: [result(1, "PLAIN", "On bread", { kind: "page", page: "12" }), result(2, "DICT", "Bread"), result(3, null, "Bread again")] };
+});
+
+function library(change: Partial<LibraryDeps["reader"]> = {}): Library {
+  const text = (id: string, place: string, own?: Partial<ReadText>): ReadText => ({
+    kind: "source_text", resourceId: id, title: BOOKS.find((b) => b.resourceId === id)!.title, place, wider: false, section: "", under: null, from: 0, text: `Text of ${id}.`, verses: [], notes: [], citation: `Cited ${id}`, uncertain: [],
+    identifiedBy: "citation", pages: { read: 1, total: 1 }, link: `link ${id}`, linkOpens: "place", tidied: true, ...own,
+  });
+  return new Library({
+    books: ({ about, passage }) => BOOKS.filter((b) => (!about || b.title.toLowerCase().includes(about.toLowerCase())) && (!passage || b.opensAt.passage)),
+    settings: () => settings, used: () => used, count: (n) => void (used += n), now: () => clock,
+    reader: {
+      read: async (id, place, options) => {
+        const at = place.kind === "bible" ? place.reference : place.kind === "page" ? `Page ${place.page}` : place.headword;
+        calls.push(`${id} ${at}${options?.scope === "section" ? " whole" : ""}`);
+        clock += 5000;
+        const own = texts[id];
+        if (own instanceof Stop) throw own;
+        return text(id, at, own);
+      },
+      search: async (query, options) => { calls.push(`search ${query} ${options?.screens}`); return { query, scope: ["All Books"], link: "", tidied: true, unread: 0, joined: true, ...list }; },
+      readResult: async (query, found, options) => {
+        calls.push(`result ${found.rank} of ${query}${options?.scope ? " whole" : ""}`);
+        const own = text(found.resourceId ?? "LLS:PLAIN", "Page 12", texts.result as Partial<ReadText>);
+        return { ...own, context: own.text.slice(own.text.length > 40 ? 20 : 0, 60), matched: true };
+      },
+      headings: async (id) => { calls.push(`headings ${id}`); return headings; },
+      ...change,
+    },
+  });
+}
+const failure = (work: () => unknown) => (async () => work())().then(() => { throw new Error("it was not refused"); }, (error: Stop & { choices?: { id?: string; result?: string }[]; link?: string }) => error);
+type Answer = Record<string, any>;
+
+describe("the name of a book", () => {
+  const pick = (name: string) => pickBook(name, BOOKS).resourceId.slice(4);
+  it.each([["FTV", "ONE"], ["ftv", "ONE"], ["stb2020", "TWO"], ["TTV", "THREE"], ["The Fourth Test Version", "FOUR"], ["the Second Test", "TWO"], ["First Test", "ONE"], ["Sailor", "COMM"], ["a commentary on ships", "COMM"], ["lls:rom2", "ROM2"], ["Romans Carter", "ROM2"], ["olives", "PLAIN"]])("%s is one book", (name, id) => {
+    expect(pick(name)).toBe(id);
+  });
+  it("never takes an abbreviation for another edition, and lists what is close", async () => {
+    const error = await failure(() => pick("STB"));
+    expect(error).toMatchObject({ code: "not_owned", choices: [{ id: "LLS:TWO", abbreviation: "STB 2020" }] });
+    expect(error.message).toContain("Nothing was read in its place");
+  });
+  it("lets the assistant choose between books with one name", async () => {
+    expect(await failure(() => pickBook("NIV", [...BOOKS, book("SHORT", "Letters", "NIVAC 1 Jn", "Commentary", "p")]))).toMatchObject({ code: "not_owned", choices: [] });
+    expect(await failure(() => pick("Romans"))).toMatchObject({ code: "several_books", choices: [{ id: "LLS:ROM1" }, { id: "LLS:ROM2" }] });
+    expect(await failure(() => pick("??"))).toMatchObject({ code: "not_owned" });
+  });
+});
+
+describe("finding and searching", () => {
+  it("lists books as metadata, with how each can be opened", () => {
+    expect(library().find({ type: "dictionaries" })).toEqual({ kind: "metadata", found: 1, resources: [{ title: "Harbour Dictionary", abbreviation: "HD", id: "LLS:DICT", type: "Encyclopedia", languages: "en", opensBy: ["headword"] }] });
+    expect(library().find({ about: "FTV" })).toMatchObject({ found: 1, resources: [{ id: "LLS:ONE" }] });
+    expect(library().find({ type: "bible", limit: 1 })).toMatchObject({ found: 5, more: expect.stringContaining("first 1") });
+    for (const language of ["he", "Hebrew", "hbo"]) expect(library().find({ type: "lexicon", language })).toMatchObject({ found: 1, resources: [{ id: "LLS:LEX", languages: "en he", opensBy: ["headword"] }] });
+    expect(library().find({ language: "Greek" })).toMatchObject({ found: 0 });
+    expect(() => library().find({ limit: 5 })).toThrow(/Say what/);
+  });
+  it("says that snippets are approximate, and when the book is not certain", async () => {
+    const found = await library().search({ query: "bread" }) as Answer;
+    expect(found).toMatchObject({ kind: "approximate_snippets", note: expect.stringContaining("must not be quoted"), found: 3, looked: 3 });
+    expect(found.results).toMatchObject([{ title: "Bread and Olives", place: "page 12", heading: "On bread" }, { title: "Harbour Dictionary" }, { bookUncertain: true }]);
+    expect(JSON.stringify(found)).not.toContain("source_text");
+    expect(calls).toEqual(["search bread 2"]);
+  });
+  it("keeps to one book or type, and looks further for it", async () => {
+    expect((await library().search({ query: "bread", type: "dictionary" }) as Answer).results).toMatchObject([{ title: "Harbour Dictionary" }]);
+    expect(await library().search({ query: "bread", resource: "FTV" })).toMatchObject({ onlyIn: "First Test Version", results: [], hint: expect.stringContaining("None of the results") });
+    expect(calls).toEqual(["search bread 8", "search bread 8"]);
+    expect(await failure(() => library().search({ query: "bread", type: "hymnal" }))).toMatchObject({ code: "not_owned" });
+  });
+});
+
+describe("reading", () => {
+  it("gives source text with its citation and link", async () => {
+    expect(await library().read({ resource: "FTV", passage: "Romans 8:28" })).toEqual({ kind: "source_text", title: "First Test Version", id: "LLS:ONE", place: "Romans 8:28", citation: "Cited LLS:ONE", link: "link LLS:ONE", text: "Text of LLS:ONE." });
+    await library().read({ resource: "Romans Baker", page: "p. 12", whole: true });
+    await library().read({ resource: "HD", headword: "Anchor" });
+    expect(calls.slice(1)).toEqual(["LLS:ROM1 Page 12 whole", "LLS:DICT Anchor"]);
+  });
+  it("says which Bible it took when none was named", async () => {
+    expect(await library().read({ passage: "John 3:16" })).toMatchObject({ title: "First Test Version", chosen: expect.stringContaining("most used Bible: First Test Version") });
+  });
+  it("refuses what is unclear or cannot be, before anything is opened", async () => {
+    const code = async (request: object) => (await failure(() => library().read(request))).code;
+    expect(await code({ resource: "FTV" })).toBe("unclear_place");
+    expect(await code({ resource: "FTV", passage: "John 1", page: "2" })).toBe("unclear_place");
+    expect(await code({ page: "2" })).toBe("unclear_book");
+    expect(await code({ resource: "FTV", page: "2" })).toBe("no_such_index");
+    expect(await code({ resource: "FTV", passage: "Nowhere 8" })).toBe("bad_passage");
+    expect(await code({ result: "abc123-1" })).toBe("unknown_result");
+    expect(await code({ resource: "PLAIN BOOK", section: "::" })).toBe("not_owned");
+    expect(calls).toEqual([]);
+  });
+  it("cuts a long text at the limit, and goes on from there without reading again", async () => {
+    texts["LLS:ONE"] = { text: "A short line.\n".repeat(200) };
+    settings.answer = 1000;
+    const mine = library(), first = await mine.read({ resource: "FTV", passage: "Romans 8" }) as Answer;
+    expect(first.text.length).toBeLessThanOrEqual(1000);
+    expect(first).toMatchObject({ part: { from: 0, to: first.text.length, of: 2800 }, next: expect.stringContaining(`offset ${first.text.length}`) });
+    let all = first.text;
+    for (let part = first; part.next;) { part = await mine.read({ resource: "FTV", passage: "Romans 8", offset: part.part.to }) as Answer; all += part.text; }
+    expect(all).toBe("A short line.\n".repeat(200));
+    expect(calls).toHaveLength(1);
+    expect(used).toBe(2800);
+    expect((await mine.read({ resource: "FTV", passage: "Romans 8", maxCharacters: 300 }) as Answer).text.length).toBeLessThanOrEqual(300);
+  });
+  it("reads once when it is asked twice at the same time, and again after a failure", async () => {
+    const mine = library();
+    await Promise.all([mine.read({ resource: "FTV", passage: "Romans 8" }), mine.read({ resource: "FTV", passage: "Romans 8" })]);
+    expect(calls).toHaveLength(1);
+    texts["LLS:TWO"] = new Stop("in_use", "The owner is using Logos.");
+    expect(await failure(() => mine.read({ resource: "STB 2020", passage: "John 1" }))).toMatchObject({ code: "in_use", link: "logosres:LLS%3ATWO;ref=bible.Jn1" });
+    delete texts["LLS:TWO"];
+    await mine.read({ resource: "STB 2020", passage: "John 1" });
+    expect(calls).toHaveLength(3);
+  });
+  it("tries once more when Logos did not answer, and not more often", async () => {
+    let failures = 1;
+    const mine = library(), { reader } = (mine as unknown as { deps: LibraryDeps }).deps, own = reader.read;
+    reader.read = (...args) => (failures-- > 0 ? (calls.push("failed"), Promise.reject(new Stop("not_read", "no answer"))) : own(...args));
+    expect(await mine.read({ resource: "FTV", passage: "John 1" })).toMatchObject({ kind: "source_text" });
+    failures = 5;
+    expect(await failure(() => mine.read({ resource: "FTV", passage: "John 2" }))).toMatchObject({ code: "not_read", link: expect.any(String) });
+    expect(calls).toEqual(["failed", "LLS:ONE John 1", "failed", "failed"]);
+  });
+  it("says what is uncertain, left out, unread or treated more widely", async () => {
+    texts["LLS:COMM"] = { place: "Romans 8:26–30", wider: true, notes: ["1 A note."], uncertain: ["odd line"], pages: { read: 25, total: 40 }, tidied: false, linkOpens: "book" };
+    expect(await library().read({ resource: "Sailor", passage: "Romans 8:28" })).toMatchObject({
+      askedFor: "Romans 8:28", place: "Romans 8:26–30", note: expect.stringContaining("verses around it"), footnotesLeftOut: 1, uncertain: ["odd line"], unread: expect.stringContaining("25 of 40"), notice: expect.any(String), linkOpens: "the book, not this place",
+    });
+    expect((await library().read({ resource: "Sailor", passage: "Romans 8:28", footnotes: true }) as Answer).text).toBe("Text of LLS:COMM.\n\n[Footnotes]\n1 A note.");
+  });
+  it("gives the part of a search result around its words, and the rest when asked", async () => {
+    texts.result = { text: "0123456789".repeat(10) };
+    const mine = library(), found = await mine.search({ query: "bread" }) as Answer, handle = found.results[0].result;
+    expect(await mine.read({ result: handle })).toMatchObject({ part: { from: 0, of: 100 }, text: expect.stringMatching(/^\d{40}$/) });
+    expect((await mine.read({ result: handle, whole: true }) as Answer).text).toHaveLength(100);
+    expect(calls).toEqual(["search bread 2", "result 1 of bread", "result 1 of bread whole"]);
+  });
+  it("says when a text is only the start of an article or chapter, and names the parts", async () => {
+    texts["LLS:DICT"] = { section: "Anchor", under: ["Anchors of stone", "Anchors of iron"] };
+    expect(await library().read({ resource: "HD", headword: "Anchor" })).toMatchObject({ onlyTheStart: expect.stringContaining("not in it"), parts: ["Anchors of stone", "Anchors of iron"] });
+    texts["LLS:DICT"] = { section: "Anchor", under: Array.from({ length: 50 }, (_, i) => `Part ${i}`) };
+    expect((await library().read({ resource: "HD", headword: "Anchor" }) as Answer).parts.slice(-2)).toEqual(["Part 39", "And 10 more."]);
+    texts["LLS:DICT"] = { section: "Anchor", under: [] };
+    expect(await library().read({ resource: "HD", headword: "Anchor" })).not.toHaveProperty("onlyTheStart");
+  });
+  it("finds a chapter by its number in the list of headings of the book", async () => {
+    headings = [["Contents", 0], ["Part One: Shore", 0], ["Chapter 1: Nets", 1], ["11. Of Ropes and Knots", 1], ["Psalm 9", 1], ["Chapter 9: Oars", 1]].map(([title, level]) => ({ title: String(title), level: Number(level) }));
+    list = { total: 1, results: [result(1, "PLAIN", "Chapter 9: Oars")] };
+    const shelf = library();
+    await shelf.read({ resource: "olives", section: "chapter 9" });
+    expect(calls).toEqual(["headings LLS:PLAIN", 'search heading:"Chapter 9 Oars" 8', 'result 1 of heading:"Chapter 9 Oars" whole']);
+    // The list is kept, and a number is only that of a chapter.
+    calls.length = 0;
+    await shelf.read({ resource: "olives", section: "11" });
+    expect(calls[0]).toBe('search heading:"11. Of Ropes and Knots" 8');
+    list = { total: 0, results: [] };
+    expect(await failure(() => shelf.read({ resource: "olives", section: "Chapter 4" }))).toMatchObject({ code: "no_section", choices: [{ section: "Contents" }, { section: "Part One: Shore" }, { section: "Chapter 1: Nets" }, {}, {}, {}] });
+  });
+  it("does not take a number inside a heading for that of the part", async () => {
+    headings = [{ title: "Part 2: Storms (1:3–2:21)", level: 0 }, { title: "Part 3: Calm (3:1–4:31)", level: 0 }];
+    await library().read({ resource: "olives", section: "part three" });
+    expect(calls[1]).toBe('search heading:"Part 3 Calm" 8');
+  });
+  it("looks for the rest of a title when the book prints the number on a line of its own", async () => {
+    headings = [{ title: "Chapter Nineteen: Sails", level: 0 }, { title: "Chapter Nine: Oars (A. Sailor)", level: 0 }];
+    const search = async (query: string) => { calls.push(query); return { query, scope: [], link: "", tidied: true, unread: 0, joined: true, total: 1, results: query.includes("Nine") ? [] : [result(1, "PLAIN", "Oars")] }; };
+    await library({ search }).read({ resource: "olives", section: "Chapter 9" });
+    expect(calls.slice(1)).toEqual(['heading:"Chapter Nine Oars"', 'heading:"Oars"', 'result 1 of heading:"Oars" whole']);
+  });
+  it("lets the assistant choose when several headings fit, and searches when there is no list", async () => {
+    headings = [{ title: "Of Oars", level: 0 }, { title: "Oars Again", level: 0 }];
+    expect(await failure(() => library().read({ resource: "olives", section: "oars" }))).toMatchObject({ code: "several_sections", choices: [{ section: "Of Oars" }, { section: "Oars Again" }] });
+    list = { total: 1, results: [result(1, "PLAIN", "Oars")] };
+    const none = async () => { calls.push("headings"); throw new Stop("not_read", "Logos did not answer"); };
+    calls.length = 0;
+    expect(await library({ headings: none }).read({ resource: "olives", section: "oars" })).toMatchObject({ kind: "source_text" });
+    expect(calls).toEqual(["headings", "headings", 'search heading:"oars" AND (olives OR bread) 8', 'result 1 of heading:"oars" AND (olives OR bread) whole']);
+  });
+  it("tells the headings that every chapter has apart by their pages", async () => {
+    headings = [{ title: "Chapter 1: Nets", level: 0 }];
+    list = { total: 3, results: [result(1, "PLAIN", "Conclusions", { kind: "page", page: "90" }), result(2, "DICT", "Conclusions"), result(3, "PLAIN", "Conclusions", { kind: "page", page: "12" })] };
+    expect(await failure(() => library().read({ resource: "olives", section: "Conclusions" }))).toMatchObject({ code: "several_sections", choices: [{ place: "page 12" }, { place: "page 90" }] });
+  });
+  it("does not let more reads wait than a client will wait for", async () => {
+    let go = () => {};
+    const gate = new Promise<void>((resolve) => { go = resolve; });
+    const shelf = library({ read: async () => { await gate; throw new Stop("wrong_place", "elsewhere"); } });
+    const reads = [1, 2, 3, 4].map((n) => failure(() => shelf.read({ resource: "FTV", passage: `Romans ${n}` })));
+    expect(await failure(() => shelf.read({ resource: "FTV", passage: "Romans 5" }))).toMatchObject({ code: "busy", message: expect.stringContaining("already waiting") });
+    go();
+    await Promise.all(reads);
+    expect(await failure(() => shelf.read({ resource: "FTV", passage: "Romans 5" }))).toMatchObject({ code: "wrong_place" });
+  });
+  it("starts a longer section where the part with the passage starts", async () => {
+    texts["LLS:COMM"] = { place: "Romans 8:18–30", wider: true, section: "8:1–30 Fair winds", from: 7, text: "Before.The part itself." };
+    expect(await library().read({ resource: "Sailor", passage: "Romans 8:28" })).toMatchObject({ section: "8:1–30 Fair winds", text: "The part itself.", part: { from: 7, to: 23, of: 23 } });
+    expect(await library().read({ resource: "Sailor", passage: "Romans 8:28", offset: 0 })).toMatchObject({ text: "Before.The part itself." });
+    expect(await library().compare({ passage: "Romans 8:28", resources: ["Sailor"] })).toMatchObject({ texts: [{ text: "The part itself.", part: { from: 7 } }] });
+  });
+  it("finds a chapter by its heading, and lets the assistant choose between several", async () => {
+    list = { total: 3, results: [result(1, "DICT", "Bread"), result(2, "PLAIN", "Chapter 2: Bread"), result(3, "PLAIN", "Chapter 3: Bread and Oil")] };
+    expect(await library().read({ resource: "olives", section: "Chapter 2: Bread" })).toMatchObject({ kind: "source_text", title: "Bread and Olives" });
+    expect(calls).toEqual(['search heading:"Chapter 2 Bread" 8', 'result 2 of heading:"Chapter 2 Bread" whole']);
+    expect(await failure(() => library().read({ resource: "olives", section: "bread" }))).toMatchObject({ code: "several_sections", choices: [{ heading: "Chapter 2: Bread" }, { heading: "Chapter 3: Bread and Oil" }] });
+    list = { total: 0, results: [] };
+    expect(await failure(() => library().read({ resource: "olives", section: "ships" }))).toMatchObject({ code: "no_section" });
+  });
+});
+
+describe("comparing", () => {
+  it("gives each book by its own name, and never another for one that is missing", async () => {
+    texts["LLS:FOUR"] = new Stop("wrong_place", "It opened somewhere else.");
+    const found = await library().compare({ passage: "Romans 8:28", resources: ["FTV", "STB", "4TV", "olives", "First Test Version"] }) as Answer;
+    expect(found.texts.map((t: Answer) => [t.title, t.text])).toEqual([["First Test Version", "Text of LLS:ONE."]]);
+    expect(found.unavailable).toMatchObject([{ asked: "STB", reason: "not_owned" }, { asked: "olives", reason: "no_such_index" }, { asked: "Fourth Test Version", reason: "wrong_place", link: expect.stringContaining("LLS%3AFOUR") }]);
+  });
+  it("takes the most used books when none is named, and says so", async () => {
+    expect(await library().compare({ passage: "Romans 8:28", type: "commentary" })).toMatchObject({ chosen: expect.stringContaining("uses most"), texts: [{ id: "LLS:COMM" }, { id: "LLS:ROM1" }, { id: "LLS:ROM2" }] });
+  });
+  it("shares the room, so that short texts leave theirs to long ones", async () => {
+    texts["LLS:ONE"] = { text: "x ".repeat(5000) };
+    settings.answer = 1000;
+    const { texts: [long, short] } = await library().compare({ passage: "Romans 8", resources: ["FTV", "TTV"] }) as Answer;
+    expect(short.text).toBe("Text of LLS:THREE.");
+    expect(long.text.length).toBeGreaterThan(950);
+    expect(long.text.length + short.text.length).toBeLessThanOrEqual(1000);
+    expect(long.next).toContain(`offset ${long.text.length}`);
+  });
+  it("stops in time, and goes on with the rest the next time", async () => {
+    const slow = library(), wanted = { passage: "Romans 8", resources: ["FTV", "TTV", "4TV"] };
+    const read = (slow as unknown as { deps: LibraryDeps }).deps.reader, own = read.read;
+    read.read = (...args) => { clock += 15_000; return own(...args); };
+    expect(await slow.compare(wanted)).toMatchObject({ texts: [{ id: "LLS:ONE" }, { id: "LLS:THREE" }], notYetRead: ["Fourth Test Version"] });
+    expect(((await slow.compare(wanted)) as Answer).texts).toHaveLength(3);
+    expect(calls).toHaveLength(3);
+  });
+  it("does not go on against an owner who is using Logos, and keeps to the number of books", async () => {
+    texts["LLS:ONE"] = new Stop("in_use", "The owner is using Logos.");
+    expect(await library().compare({ passage: "Romans 8", resources: ["FTV", "TTV"] })).toMatchObject({ texts: [], unavailable: [{ reason: "in_use" }], notYetRead: ["The Third Test Version"] });
+    settings.comparison = 2;
+    expect(await failure(() => library().compare({ passage: "Romans 8", resources: ["FTV", "TTV", "4TV"] }))).toMatchObject({ code: "too_many" });
+  });
+});
+
+describe("limits", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-limits-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("stops at the ceiling of the day, and gives what is left before it", async () => {
+    settings.day = 10_000;
+    used = 9_995;
+    expect((await library().read({ resource: "FTV", passage: "Romans 8:28" }) as Answer).text).toBe("Text ");
+    expect(await failure(() => library().read({ resource: "FTV", passage: "Romans 8:28" }))).toMatchObject({ code: "daily_limit" });
+    expect(await failure(() => library().compare({ passage: "Romans 8:28" }))).toMatchObject({ code: "daily_limit" });
+  });
+  it("counts per day, and keeps nothing but the number", () => {
+    const noon = new Date(2026, 0, 5, 12).getTime();
+    countUse(dir, 100, noon);
+    countUse(dir, 50, noon);
+    expect(usedToday(dir, noon)).toBe(150);
+    expect(usedToday(dir, noon + 86_400_000)).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "library-usage.json"), "utf8"))).toEqual({ day: "2026-01-05", characters: 150 });
+  });
+  it("has settings of its own, with ChatGPT off until the owner turns it on", () => {
+    expect(readLibrarySettings(dir)).toEqual({ chatgpt: false, answer: 12_000, comparison: 6, day: 500_000 });
+    saveLibrarySettings(dir, { chatgpt: true, answer: 5000, comparison: 3, day: 20_000 });
+    expect(readLibrarySettings(dir)).toMatchObject({ chatgpt: true, answer: 5000 });
+    chmodSync(librarySettingsPath(dir), 0o666);
+    expect(() => readLibrarySettings(dir)).toThrow(/Other users/);
+    chmodSync(librarySettingsPath(dir), 0o600);
+    writeFileSync(librarySettingsPath(dir), '{"answer":9999999}');
+    expect(() => readLibrarySettings(dir)).toThrow(/not valid/);
+  });
+  it("cuts between sentences or words, and never inside a letter", () => {
+    expect(cut("One two. Three four five.", 0, 12)).toEqual({ text: "One two. ", to: 9 });
+    expect(cut("One two three", 4, 100)).toEqual({ text: "two three", to: 13 });
+    expect(cut("𝔓𝔓𝔓", 0, 3)).toEqual({ text: "𝔓", to: 2 });
+  });
+});
+
+describe("the library tools", () => {
+  async function connect(remote: boolean, mine: Library | undefined = library()): Promise<Client> {
+    const [near, far] = InMemoryTransport.createLinkedPair(), client = new Client({ name: "test", version: "1" });
+    await Promise.all([createNotesServer({ requests: {} as ChangeRequests, library: mine, remote }).connect(far), client.connect(near)]);
+    return client;
+  }
+  const call = async (client: Client, name: string, args: object) => {
+    const answer = await client.callTool({ name, arguments: args as Record<string, unknown> }), [{ text }] = answer.content as { text: string }[];
+    return { isError: answer.isError ?? false, structured: answer.structuredContent, text, value: JSON.parse(text) as Answer };
+  };
+
+  it("adds four tools that only read, and leaves the others as they are", async () => {
+    const [near, far] = InMemoryTransport.createLinkedPair(), before = new Client({ name: "test", version: "1" });
+    await Promise.all([createNotesServer({ requests: {} as ChangeRequests, remote: false }).connect(far), before.connect(near)]);
+    const plain = await before.listTools(), full = await (await connect(false)).listTools();
+    expect(full.tools.filter((tool) => plain.tools.some((other) => other.name === tool.name))).toEqual(plain.tools);
+    const added = full.tools.filter((tool) => /library|resources|compare/.test(tool.name));
+    expect(added.map((tool) => tool.name)).toEqual(["find_resources", "search_library", "read_library", "compare_passage"]);
+    expect(added.every((tool) => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
+    expect(full.tools).toHaveLength(20);
+  });
+  it("answers once and compactly, and explains a refusal", async () => {
+    const client = await connect(false), read = await call(client, "read_library", { resource: "FTV", passage: "John 1:1" });
+    expect(read).toMatchObject({ isError: false, structured: undefined, value: { kind: "source_text" } });
+    expect(read.text).not.toContain("\n");
+    expect(await call(client, "read_library", { resource: "Romans", page: "1" })).toMatchObject({ isError: true, value: { kind: "refused", reason: "several_books", choices: [{}, {}] } });
+    expect((await client.callTool({ name: "compare_passage", arguments: { passage: "" } })).isError).toBe(true);
+    // An empty list means the same as none.
+    expect(await call(client, "compare_passage", { passage: "John 1", resources: [] })).toMatchObject({ isError: false, value: { chosen: expect.any(String) } });
+  });
+  it("brings a number that is too large or too small into its range", async () => {
+    const client = await connect(false);
+    expect(await call(client, "find_resources", { type: "bible", limit: 500 })).toMatchObject({ isError: false, value: { found: 5 } });
+    expect(await call(client, "find_resources", { type: "bible", limit: 0 })).toMatchObject({ isError: false, value: { resources: [{ id: "LLS:ONE" }] } });
+    expect(await call(client, "read_library", { passage: "John 1:1", maxCharacters: 900_000 })).toMatchObject({ isError: false });
+  });
+  it("keeps the books from ChatGPT until the owner allows it", async () => {
+    const client = await connect(true);
+    for (const [name, args] of [["find_resources", { about: "bread" }], ["search_library", { query: "bread" }], ["read_library", { passage: "John 1" }], ["compare_passage", { passage: "John 1" }]] as const) {
+      expect(await call(client, name, args)).toMatchObject({ isError: true, value: { reason: "chatgpt_off" } });
+    }
+    expect(calls).toEqual([]);
+    settings.chatgpt = true;
+    expect(await call(client, "read_library", { passage: "John 1" })).toMatchObject({ isError: false });
+  });
+  it("answers the endpoint of ChatGPT only with its secret, and knows a search in the next request", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "logos-remote-")), http = await startRemote(dir, {} as ChangeRequests, 0, library());
+    try {
+      const url = new URL(`http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`), authorization = readFileSync(grantAccess(dir, "business"), "utf8").trim();
+      const open = async (headers: Record<string, string>) => { const client = new Client({ name: "test", version: "1" }); await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } })); return client; };
+      await expect(open({})).rejects.toThrow();
+      settings.chatgpt = true;
+      const found = await call(await open({ authorization }), "search_library", { query: "bread" });
+      expect(await call(await open({ authorization }), "read_library", { result: found.value.results[0].result })).toMatchObject({ isError: false, value: { kind: "source_text" } });
+    } finally {
+      http.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("finishes what is under way when the program ends, and starts nothing more", async () => {
+    let finish = () => {};
+    const mine = library({ read: () => new Promise((_done, stop) => { finish = () => stop(new Stop("not_read", "ended")); }) });
+    const reading = failure(() => mine.read({ resource: "FTV", passage: "John 1" }));
+    let closed = false;
+    const closing = mine.close().then(() => { closed = true; });
+    await new Promise((done) => setTimeout(done, 10));
+    expect(closed).toBe(false);
+    finish();
+    await Promise.all([closing, reading]);
+    expect(await failure(() => mine.read({ resource: "FTV", passage: "John 2" }))).toMatchObject({ code: "closing" });
+  });
+});

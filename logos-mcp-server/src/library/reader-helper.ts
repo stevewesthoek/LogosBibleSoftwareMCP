@@ -100,6 +100,64 @@ func sheet(_ window: AXUIElement, page: Int) -> [String: Any] {
   return ["runs": runs, "pieces": found]
 }
 
+/** The rows of the list of sections in the Print/Export window. Those under a closed one are not there. */
+func sections(_ window: AXUIElement) -> [AXUIElement] { parts(window).filter { role($0) == "AXOutline" }.flatMap { attribute($0, "AXRows") as? [AXUIElement] ?? [] } }
+func inside(_ row: AXUIElement, _ kind: String) -> AXUIElement? {
+  var stack = children(row)
+  while let e = stack.popLast() { if role(e) == kind { return e }; stack += children(e) }
+  return nil
+}
+func title(_ row: AXUIElement) -> String { inside(row, "AXCheckBox").map { string($0, "AXTitle") } ?? "" }
+func level(_ row: AXUIElement) -> Int { attribute(row, "AXDisclosureLevel") as? Int ?? 0 }
+
+/** Opens the Print/Export window of the book in front in Logos. */
+func openExport() -> AXUIElement {
+  guard background else { fail("a book is only read in the background") }
+  requireWindow()
+  guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
+  if printWindow() != nil { fail("the Print/Export window is already open") }
+  takeKeys()
+  cleanUp = { if let window = printWindow() { closePrint(window); pause(0.25) } }
+  shortcut(35)
+  guard let window = wait(6, printWindow) else { fail("Logos did not open its Print/Export window") }
+  return window
+}
+func closeExport(_ window: AXUIElement) {
+  closePrint(window)
+  guard wait(3, { printWindow() == nil ? true : nil }) != nil else { fail("the Print/Export window did not close") }
+}
+
+/**
+ * The section that the preview starts from, as the list of sections ticks it, and the headings directly under it.
+ * Their text is not in the preview. Nothing when the list does not say it in time: the text can be read all the same.
+ */
+func contents(_ window: AXUIElement) -> [String: Any] {
+  let until = Date().addingTimeInterval(4)
+  func rows() -> [AXUIElement] { sections(window) }
+  guard let row = wait(1.5, { () -> AXUIElement? in
+    for row in rows() {
+      if Date() > until { return nil }
+      if let box = inside(row, "AXCheckBox"), attribute(box, "AXValue") as? Int == 1 { return row }
+    }
+    return nil
+  }) else { return [:] }
+  guard let triangle = inside(row, "AXDisclosureTriangle") else { return ["section": title(row), "under": [String]()] }
+  if attribute(triangle, "AXValue") as? Int != 1 {
+    let before = rows().count
+    requireFront()
+    guard pressed(triangle), wait(2, { rows().count > before ? true : nil }) != nil else { return ["section": title(row)] }
+  }
+  var under: [String] = []
+  let all = rows()
+  guard let at = all.firstIndex(where: { CFEqual($0, row) }) else { return ["section": title(row)] }
+  for next in all[(at + 1)...] {
+    if Date() > until { return ["section": title(row)] }
+    if level(next) <= level(row) { break }
+    if level(next) == level(row) + 1 { under.append(title(next)) }
+  }
+  return ["section": title(row), "under": under]
+}
+
 /** Command and a key, sent to Logos alone. */
 func shortcut(_ key: CGKeyCode) {
   requireFront()
@@ -202,14 +260,7 @@ case "tab":
   answer(["outcome": "done", "detail": "", "added": now.count - before.count, "mine": now.count == before.count + 1 && new.count == 1 ? new[0] : "", "ownerThere": inFront()])
 
 case "read":
-  guard background else { fail("a book is only read in the background") }
-  requireWindow()
-  guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
-  if printWindow() != nil { fail("the Print/Export window is already open") }
-  takeKeys()
-  cleanUp = { if let window = printWindow() { closePrint(window); pause(0.25) } }
-  shortcut(35)
-  guard let window = wait(6, printWindow) else { fail("Logos did not open its Print/Export window") }
+  let window = openExport()
   // Logos fills in the place that the link named. The preview shows the section around it, until that place is chosen.
   let whole = value("scope") == "section"
   var place = ""
@@ -222,6 +273,8 @@ case "read":
     if place.isEmpty && !(whole && Date().timeIntervalSince(asked) > 1.5) { return nil }
     return all[..<field].last { role($0) == "AXRadioButton" }
   }) else { fail("Logos has no text to export for this place") }
+  // Before the place alone is chosen, because that takes the tick away.
+  let listed = input["contents"] == "yes" ? contents(window) : [:]
   if !whole {
     requireFront()
     guard attribute(choice, "AXEnabled") as? Bool != false, pressed(choice), wait(3, { attribute(choice, "AXValue") as? Int == 1 ? true : nil }) != nil else { fail("Logos does not export this place alone") }
@@ -253,9 +306,29 @@ case "read":
     page += 1
   } while page <= min(pages, most)
   if !whole && attribute(choice, "AXValue") as? Int != 1 { fail("Logos does not export this place alone") }
-  closePrint(window)
-  guard wait(3, { printWindow() == nil ? true : nil }) != nil else { fail("the Print/Export window did not close") }
-  answer(["outcome": "done", "detail": "", "place": place, "pages": pages, "sheets": sheets])
+  closeExport(window)
+  answer(["outcome": "done", "detail": "", "place": place, "pages": pages, "sheets": sheets].merging(listed) { a, _ in a })
+
+// The headings of the book, two levels deep, without any text.
+case "headings":
+  let window = openExport()
+  let until = Date().addingTimeInterval(12)
+  guard wait(6, { sections(window).isEmpty ? nil : true }) != nil else { fail("Logos lists no headings for this book") }
+  // From the last one up, so that the rows that open do not move those that are still to do.
+  for row in sections(window).filter({ level($0) == 0 }).reversed() {
+    if Date() > until { break }
+    guard let triangle = inside(row, "AXDisclosureTriangle"), attribute(triangle, "AXValue") as? Int != 1 else { continue }
+    requireFront()
+    if pressed(triangle) { pause(0.05) }
+  }
+  pause(0.2)
+  var headings: [[String: Any]] = []
+  for row in sections(window) where level(row) < 2 {
+    if Date() > until { break }
+    headings.append(["title": title(row), "level": level(row)])
+  }
+  closeExport(window)
+  answer(["outcome": "done", "detail": "", "headings": headings])
 
 // Leaves Logos as it was: without the tab that was opened, and out of sight if it was.
 case "close":

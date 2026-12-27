@@ -85,6 +85,20 @@ may block a tool it finds too risky. The window on your Mac comes after that.
 If ChatGPT ends a call early, the request goes on. Ask it to follow the request
 instead of sending it again.
 
+### Reading your books
+
+From version 1.5.0, the notes connection also has four tools that read the
+[books you own](../../docs/notes-guide.md#read-your-books). They need no approval, and are off for ChatGPT until you allow them:
+
+```bash
+logos-notes library chatgpt on
+```
+
+From then on, the text ChatGPT asks for goes to that account. To search inside books, also allow
+`Logos Notes` under System Settings > Privacy & Security > Screen Recording. If ChatGPT
+does not see the new tools after an update, let it load the tools of the connection again. If the read-only connection
+is also on, ask for “my Logos library” or turn that connection off in the chat: ChatGPT can otherwise look in your notes instead.
+
 ### Personal accounts
 
 Not tested, so do not count on it. OpenAI's
@@ -112,6 +126,16 @@ Logos data is read locally. The provider does not copy or synchronize the corpus
 | Is my Logos connection working? | `health` |
 | Add this note to Logos. | None here; it needs the notes connection |
 
+With the notes connection:
+
+| Prompt | Expected tool |
+|---|---|
+| Which commentaries on Romans do I own in Logos? | `find_resources` |
+| Compare Romans 8:28 in my ESV, KJV and CSB. | `compare_passage` |
+| What does my Lexham Bible Dictionary say about covenant? | `read_library` |
+| Where do my Logos books speak about the firstborn son? | `search_library`, then `read_library` |
+| Make a short study of these findings in Logos. | `create_bible_study`, after your approval |
+
 ## Troubleshooting
 
 - **Provider not running:** start the command above and confirm it reports the loopback MCP URL.
@@ -127,5 +151,7 @@ Automated tests cover the read-only provider and the notes endpoint without
 ChatGPT. After the release of 1.3.0, the notes connection was also used from a real
 ChatGPT Business workspace on 2026-12-26: see the
 [results](../../docs/design/2026-12-26-read-write-release-roadmap.md#chatgpt-business-live-on-2026-12-26).
+The tools that read books were tested with OpenAI's model in its Codex client, against a local
+endpoint, and not yet from a ChatGPT workspace.
 A passing local test does not prove that a ChatGPT connection works; test yours
 from ChatGPT.

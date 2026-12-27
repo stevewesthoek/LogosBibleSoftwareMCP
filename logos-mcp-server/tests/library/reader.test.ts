@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bookLink, citesBook, isPlace, mayBeBook } from "../../src/library/places.js";
+import { bookLink, citesBook, coversPlace, isPlace, mayBeBook, shownPlace } from "../../src/library/places.js";
 import { LibraryReader, type HelperReply, type ReaderDeps } from "../../src/library/reader.js";
 import { READER_SOURCE } from "../../src/library/reader-helper.js";
 import type { Sheet } from "../../src/library/text.js";
@@ -24,9 +24,9 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "logos-reader-")); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A Logos that answers like the helper, and remembers what it was asked. */
-function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; newTab: boolean; confirmed: boolean; away: string; answers: Record<string, HelperReply[]> }> = {}) {
+function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; whole: Sheet[]; contents: object; newTab: boolean; confirmed: boolean; away: string; answers: Record<string, HelperReply[]> }> = {}) {
   const logos = { place: "Romans 8:28", sheets: [PAGE], newTab: true, confirmed: true, away: "", answers: {} as Record<string, HelperReply[]>, ...change };
-  const steps: string[] = [];
+  const steps: string[] = [], reads: object[] = [];
   let clock = 0;
   const deps: ReaderDeps = {
     dir,
@@ -37,7 +37,7 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; newTab: boo
       const done = { outcome: "done", detail: "" };
       if (command === "open") return { ...done, tabs: TABS, away: logos.away };
       if (command === "tab") return { ...done, added: logos.newTab ? 1 : 0, mine: logos.newTab ? MINE : "" };
-      if (command === "read") return { ...done, place: logos.place, pages: 1, sheets: logos.sheets };
+      if (command === "read") { reads.push({ scope: request.scope, contents: request.contents }); return { ...done, place: logos.place, pages: 1, sheets: request.scope === "section" ? logos.whole ?? logos.sheets : logos.sheets, ...(request.contents ? logos.contents : {}) }; }
       return done;
     },
     searcher: async () => ({ outcome: "not_done", detail: "no search here" }),
@@ -50,7 +50,7 @@ function fakeLogos(change: Partial<{ place: string; sheets: Sheet[]; newTab: boo
     sleep: async (ms) => void (clock += ms),
     now: () => clock,
   };
-  return { reader: new LibraryReader(deps), steps };
+  return { reader: new LibraryReader(deps), steps, reads };
 }
 const ELSEWHERE = { outcome: "elsewhere", detail: "Logos has no window on the desktop in use" };
 const IN_USE = { outcome: "in_use", detail: "Logos is being used" };
@@ -71,7 +71,15 @@ describe("places in books", () => {
     expect(isPlace("Jude 3", { kind: "bible", reference: "Jude 1:3" })).toBe(true);
     for (const other of ["Romans 8:29", "Romans 9:28", "John 8:28", "Page 8", ""]) expect(isPlace(other, PASSAGE)).toBe(false);
     expect(isPlace("Page 100", { kind: "page", page: "100" })).toBe(true);
+    for (const longer of ["Romans 8:18–30", "Romans 8", "Romans 7–8", "Romans 8:28–9:2"]) expect(coversPlace(longer, PASSAGE)).toBe(true);
+    for (const other of ["Romans 8:28", "Romans 8:15", "Romans 8:29–30", "John 8:20–30", "Page 8", ""]) expect(coversPlace(other, PASSAGE)).toBe(false);
+    expect(coversPlace("Romans 8:28–29", { kind: "bible", reference: "Romans 8:28-30" })).toBe(false);
+    expect([shownPlace("Page xiv"), shownPlace("Psalm 23:title"), shownPlace("Olive Tree"), shownPlace("")]).toEqual([{ kind: "page", page: "xiv" }, { kind: "bible", reference: "Psalm 23:1" }, { kind: "headword", headword: "Olive Tree" }, null]);
     expect(isPlace("Page 10", { kind: "page", page: "100" })).toBe(false);
+    // Half a verse is never the whole one, but shows that the text there goes on about it.
+    for (const half of ["Romans 8:28a", "Romans 8:18–28a", "Romans 8:28b–30"]) expect([isPlace(half, PASSAGE), coversPlace(half, PASSAGE)]).toEqual([false, true]);
+    expect(coversPlace("Romans 8:20–27a", PASSAGE)).toBe(false);
+    expect(shownPlace("Romans 9:1–6a")).toEqual({ kind: "bible", reference: "Romans 9:1–6" });
     expect(isPlace("Covenant", { kind: "headword", headword: "covenant" })).toBe(true);
     expect(isPlace("Covenant Code", { kind: "headword", headword: "covenant" })).toBe(false);
   });
@@ -117,6 +125,37 @@ describe("reading a book", () => {
     const { reader, steps } = fakeLogos({ away: "minimized" });
     expect(await reader.read("LLS:TEST", PASSAGE)).toMatchObject({ resourceId: "LLS:TEST", place: "Romans 8:28", link: "logosres:LLS%3ATEST;ref=bible.Ro8.28", text: "28\u00a0And we know", verses: [{ chapter: 8, verse: 28, text: "And we know" }], citation: CITATION, identifiedBy: "citation", pages: { read: 1, total: 1 }, tidied: true });
     expect(steps).toEqual(["open", "tab", "read", `close ${TABS} minimized`]);
+  });
+  it("reads the longer passage in which another book treats this one, and says so", async () => {
+    const other = sheet([[["On these verses together", 12]]], "Smith’s Dictionary. (2020). Press.");
+    // The part at the place can stop before the verse that was asked for, so the whole section is read.
+    const whole = [sheet([[["On other verses before", 12]], [["On these verses together", 12]], [["And at last on this verse", 12]]], "Smith’s Dictionary. (2020). Press.")];
+    const { reader, reads } = fakeLogos({ place: "Romans 8:26–30", sheets: [other], whole, contents: { section: "8:18–30 Hope", under: [] } });
+    const text = await reader.read("LLS:DICT", PASSAGE);
+    expect(text).toMatchObject({ place: "Romans 8:26–30", wider: true, section: "8:18–30 Hope", under: [] });
+    expect(text.text.slice(text.from)).toMatch(/^On these verses together\s+And at last/);
+    expect(reads).toEqual([{ scope: "place", contents: undefined }, { scope: "section", contents: "yes" }]);
+    expect(await fakeLogos({ sheets: [other] }).reader.read("LLS:DICT", PASSAGE)).toMatchObject({ place: "Romans 8:28", wider: false });
+    // A Bible has every verse by itself.
+    for (const [id, place] of [["LLS:TEST", "Romans 8:26–30"], ["LLS:DICT", "Romans 8:15"]]) expect(await code(() => fakeLogos({ place, sheets: [id === "LLS:TEST" ? PAGE : other] }).reader.read(id, PASSAGE))).toBe("wrong_place");
+  });
+  it("knows the headings under an article, and does not take those of a longer list for them", async () => {
+    const sheets = [sheet([[["An anchor holds a ship.", 12]]], "Smith’s Dictionary. (2020). Press.")], anchor = { kind: "headword", headword: "Anchor" } as const;
+    const read = (contents: object) => fakeLogos({ place: "Anchor", sheets, contents }).reader.read("LLS:DICT", anchor);
+    expect(await read({ section: "Anchor", under: ["\u200eOf stone", "Of iron"] })).toMatchObject({ section: "Anchor", under: ["Of stone", "Of iron"] });
+    expect(await read({ section: "Anchor\u200e – \u200eAzure", under: ["Anchor", "Azure"] })).toMatchObject({ section: "", under: null });
+    expect(await read({})).toMatchObject({ section: "", under: null });
+  });
+  it("gives the headings of a book only when it is certainly this book", async () => {
+    const headings = { outcome: "done", detail: "", headings: [{ title: "\u200eOf anchors", level: 0 }, { title: " ", level: 1 }] };
+    const known = fakeLogos({ answers: { headings: [{ ...headings }] } });
+    expect(await known.reader.headings("LLS:TEST")).toEqual([{ title: "Of anchors", level: 0 }]);
+    expect(known.steps).not.toContain("read");
+    // A book that was already open is not new in the history. Then the citation has to name it.
+    expect(await fakeLogos({ confirmed: false, answers: { headings: [{ ...headings }] } }).reader.headings("LLS:TEST")).toHaveLength(1);
+    const other = fakeLogos({ confirmed: false, answers: { headings: [{ ...headings }] } });
+    expect(await code(() => other.reader.headings("LLS:TEST2"))).toBe("wrong_book");
+    expect(other.steps).not.toContain("headings");
   });
   it("returns the owner's own tab to where it was", async () => {
     const { reader, steps } = fakeLogos({ newTab: false });

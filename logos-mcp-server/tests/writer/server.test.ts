@@ -5,6 +5,7 @@ import type { AddressInfo } from "net";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readLibrarySettings } from "../../src/library/limits.js";
 import { NotebookReader } from "../../src/services/notebooks.js";
 import { acquireLock } from "../../src/writer/journal.js";
 import { runCli, USAGE, type CliDeps } from "../../src/writer/cli.js";
@@ -12,7 +13,7 @@ import { startRemote } from "../../src/writer/remote.js";
 import { grantAccess, revokeAccess, secretPath } from "../../src/writer/remote-access.js";
 import { ChangeRequests } from "../../src/writer/requests.js";
 import { createNotesServer } from "../../src/writer/server.js";
-import { loadSettings, readSettings } from "../../src/writer/settings.js";
+import { loadSettings, readSettings, settingsPath } from "../../src/writer/settings.js";
 import { FakeLogos, id, OLD_NOTE, SERMONS } from "./fake-logos.js";
 
 let logos: FakeLogos;
@@ -194,6 +195,18 @@ describe("the owner's command", () => {
     expect(readSettings(logos.dir)!.notebooks).toEqual([]);
     expect(await run("nonsense")).toBe(2);
     expect(lines).toEqual([USAGE]);
+  });
+  it("sets the limits for reading books in a file that earlier versions do not read", async () => {
+    expect(await run("library", "chatgpt", "on")).toBe(0);
+    expect(await run("library", "limit", "answer", "5000")).toBe(0);
+    expect(readLibrarySettings(logos.dir)).toEqual({ chatgpt: true, answer: 5000, comparison: 6, day: 500_000 });
+    expect(await run("library", "limit", "answer", "5")).toBe(1);
+    for (const wrong of [["limit", "books", "5"], ["limit", "answer"], ["chatgpt", "maybe"], ["everything"]]) expect(await run("library", ...wrong)).toBe(2);
+    expect(readLibrarySettings(logos.dir).answer).toBe(5000);
+    expect(existsSync(settingsPath(logos.dir))).toBe(false);
+    lines.length = 0;
+    expect(await run("library")).toBe(0);
+    expect(lines.join("\n")).toMatch(/ChatGPT: ON\n.*5000.*\n.*6 books\n.*500000.*, 0 used today/);
   });
   it("tells the owner how to connect a tunnel without showing the secret", async () => {
     await run("logos-version");

@@ -8,6 +8,8 @@ export interface FoundBook {
   kind: "metadata";
   resourceId: string;
   title: string;
+  /** As Logos shortens it, such as ESV. Many books have none. */
+  abbreviation: string;
   authors: string;
   type: string;
   languages: string;
@@ -48,13 +50,14 @@ function describe(books: CatalogResource[]): FoundBook[] {
   if (!books.length) return [];
   const db = openDb(DB_PATHS.catalog);
   try {
-    const row = db.prepare("SELECT MilestoneIndexes AS indexes FROM Records WHERE ResourceId = ?");
+    const row = db.prepare("SELECT MilestoneIndexes AS indexes, AbbreviatedTitle AS abbreviation FROM Records WHERE ResourceId = ?");
     return books.map((book) => {
       // One index on each line: what it is, its kind, and how fine it is.
-      const indexes = String((row.get(book.resourceId) as { indexes: string | null } | undefined)?.indexes ?? "").split(/[\t\n]/).map((index) => index.split(";"));
+      const { indexes: listed, abbreviation } = (row.get(book.resourceId) ?? {}) as { indexes?: string | null; abbreviation?: string | null };
+      const indexes = String(listed ?? "").split(/[\t\n]/).map((index) => index.split(";"));
       const has = (kind: RegExp) => indexes.some(([what, which]) => what === "Reference" && kind.test(which ?? ""));
       return {
-        kind: "metadata", resourceId: book.resourceId, title: book.title, authors: (book.authors ?? "").split("\t").filter(Boolean).join("; "), type: typeLabel(book.type), languages: book.languages ?? "",
+        kind: "metadata", resourceId: book.resourceId, title: book.title, abbreviation: abbreviation ?? "", authors: (book.authors ?? "").split("\t").filter(Boolean).join("; "), type: typeLabel(book.type), languages: book.languages ?? "",
         opensAt: { passage: has(/^bible/), page: has(/^page$/), headword: indexes.filter(([what]) => what === "Headword").map(([, language]) => language) },
       };
     });
