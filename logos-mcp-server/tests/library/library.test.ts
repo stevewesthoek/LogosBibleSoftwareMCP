@@ -105,6 +105,10 @@ describe("the name of a book", () => {
     expect(pickBook("KJV", [...shelf, kjv])).toBe(kjv);
     const initialsOnly = [book("SIMPLIFIED", "English Simplified Version", "", "Bible", "p"), book("VICTORY", "Kings, Judges and Victory", "", "Book", "")];
     for (const name of ["ESV", "KJV"]) expect(await failure(() => pickBook(name, initialsOnly))).toMatchObject({ code: "not_certain" });
+    const dictionary = book("HD2", "Harbour Dictionary (2nd ed.)", "", "Dictionary", "p");
+    const commentary = book("STUDENT", "A Commentary on Romans: Student Version", "", "Commentary", "p");
+    expect(await failure(() => pickBook("Harbour Dictionary", [dictionary]))).toMatchObject({ code: "not_certain" });
+    expect(await failure(() => pickBook("A Commentary on Romans", [commentary]))).toMatchObject({ code: "not_certain" });
   });
   it("lets the assistant choose between books with one name", async () => {
     expect(await failure(() => pickBook("NIV", [...BOOKS, book("SHORT", "Letters", "NIVAC 1 Jn", "Commentary", "p")]))).toMatchObject({ code: "not_owned", choices: [] });
@@ -621,6 +625,26 @@ describe("the library tools", () => {
     expect(await failure(() => mine.read(request))).toMatchObject({ code: "mac_locked" });
     expect(calls).toHaveLength(1);
   });
+  it("does not deliver or charge book text after the owner turns off remote access", async () => {
+    settings.chatgpt = true;
+    const mine = library(), deps = (mine as unknown as { deps: LibraryDeps }).deps;
+    const read = deps.reader.read;
+    let finish!: () => void, entered = false;
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    deps.reader.read = async (...args) => { entered = true; await wait; return read(...args); };
+    const client = await connect(true, mine);
+    try {
+      const active = call(client, "read_library", { passage: "John 1" });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      settings.chatgpt = false;
+      finish();
+      expect(await active).toMatchObject({ isError: true, value: { reason: "chatgpt_off" } });
+      expect(used).toBe(0);
+    } finally {
+      finish();
+      await client.close();
+    }
+  });
   it("answers the endpoint of ChatGPT only with its secret, and knows a search in the next request", async () => {
     const dir = mkdtempSync(join(tmpdir(), "logos-remote-")), http = await startRemote(dir, {} as ChangeRequests, 0, library());
     try {
@@ -712,6 +736,10 @@ describe("what the second review found", () => {
     for (const own of ["Chapter 9: Salt", "Chapter Nine", "9. Salt", "Chapter 9"]) expect(await under(["Chapter 5: Romans 9–11"], [own]).read(PART), own).toMatchObject({ text: "Part 2.", within: own });
     for (const wanted of ["Common Grace", "Common Grace: Bread for all", "9 > Common Grace"]) expect(await under(["Chapter 9: Salt", "Common Grace: Bread for All (A. Writer)"]).read({ ...PART, section: `${wanted} > Conclusions` }), wanted).toMatchObject({ text: "Part 1." });
     expect(await failure(() => under(["Common Grace", "Chapter 9"]).read({ ...PART, section: "9 > Common Grace > Conclusions" }))).toMatchObject({ code: "no_section" });
+    const shelf = under(["Chapter Twenty-Two"], ["Chapter Twenty-One"], ["Chapter Twenty"]);
+    for (const [chapter, number] of [[20, 3], [21, 2], [22, 1]]) {
+      expect(await shelf.read({ ...PART, section: `Chapter ${chapter} > Conclusions` })).toMatchObject({ text: `Part ${number}.` });
+    }
   });
   it("requires the consecutive path to the immediate parent", async () => {
     expect(await under(["Chapter 9", "Oil"], ["Chapter 9"]).read(PART)).toEqual(expect.not.objectContaining({ uncertain: expect.anything() }));

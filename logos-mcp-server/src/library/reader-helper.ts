@@ -139,8 +139,8 @@ func openExport() -> AXUIElement {
   guard wait(3, { onDesktop() ? true : nil }) != nil else { elsewhere() }
   if printWindow() != nil { fail("the Print/Export window is already open") }
   requireCurrentCall()
-  takeKeys()
-  shortcut(35)
+  takeKeys(requireCurrentCall)
+  shortcut(35, requireCurrentCall)
   guard let window = wait(6, printWindow) else { fail("Logos did not open its Print/Export window") }
   cleanUp = { closePrint(window) }
   return window
@@ -191,8 +191,8 @@ func contents(_ window: AXUIElement) -> [String: Any] {
 }
 
 /** Command and a key, sent to Logos alone. */
-func shortcut(_ key: CGKeyCode) {
-  requireFront()
+func shortcut(_ key: CGKeyCode, _ verify: () -> Void = requireFront) {
+  verify()
   for down in [true, false] {
     guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { fail("a key could not be sent") }
     event.flags = .maskCommand
@@ -201,23 +201,13 @@ func shortcut(_ key: CGKeyCode) {
   }
 }
 
-/** A visit-local tab identity from accessibility labels. Never identifies by coordinates. */
+/** A visit-local fingerprint of the accessibility element in this Logos process. */
 func places(_ tabs: [AXUIElement]) -> [String] {
   guard let salt = input["ownerMarker"] else { return tabs.map { _ in "?" } }
   return tabs.map { button in
-    var element = button
-    for level in 0..<4 {
-      if level > 0 && ["AXWindow", "AXTabGroup", "AXApplication"].contains(role(element)) { break }
-      let labels = (level == 0 ? ["AXIdentifier", "AXHelp", "AXDescription"] : ["AXIdentifier", "AXTitle", "AXHelp", "AXDescription"])
-        .map { string(element, $0) }.filter { !$0.isEmpty && !["close", "close tab", "tab"].contains($0.lowercased()) }
-      if !labels.isEmpty {
-        return SHA256.hash(data: Data((salt + "\n" + labels.joined(separator: "\n")).utf8))
-          .map { String(format: "%02x", $0) }.joined()
-      }
-      guard let parent = attribute(element, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
-      element = parent as! AXUIElement
-    }
-    return "?"
+    let identity = "\(logos.processIdentifier):\(CFHash(button))"
+    return SHA256.hash(data: Data((salt + "\n" + identity).utf8))
+      .map { String(format: "%02x", $0) }.joined()
   }
 }
 func knownTabs(_ tabs: [String]) -> Bool { !tabs.contains("?") && Set(tabs).count == tabs.count }
@@ -243,7 +233,8 @@ func hasFocus() -> Bool { attribute(app, "AXFocusedWindow") != nil }
  * goes to the title bar: that can drag the window along when the owner moves
  * the mouse at that moment.
  */
-func takeKeys() {
+func takeKeys(_ verify: () -> Void = requireFront) {
+  verify()
   let main = frame(mainWindow())
   guard let window = windowAt(CGPoint(x: main.midX, y: main.minY + 5)) else { elsewhere() }
   func tell(_ kind: NSEvent.EventSubtype) {
@@ -256,7 +247,7 @@ func takeKeys() {
   tell(.applicationActivated)
   if hasFocus() { return }
   guard let spot = emptySpot(), let there = windowAt(spot), there.id == window.id else { fail("the Logos window does not take keys") }
-  requireFront()
+  verify()
   send(.leftMouseDown, spot, to: window); pause(0.03)
   send(.leftMouseUp, spot, to: window)
   guard wait(2, { hasFocus() ? true : nil }) != nil else { fail("the Logos window does not take keys") }

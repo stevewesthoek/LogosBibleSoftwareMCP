@@ -20,10 +20,13 @@ const type = z.string().min(2).max(60);
 
 /** The tools that read the owner's books. None of them changes anything. */
 export function registerLibraryTools(server: McpServer, library: Library, remote: boolean): void {
+  const requireAccess = remote ? () => {
+    if (!library.settings().chatgpt) throw new Stop("chatgpt_off", 'Reading books from ChatGPT is off. The owner can allow it on their Mac with "logos-notes library chatgpt on".');
+  } : undefined;
   const answer = async (work: () => Promise<object> | object, { signal }: { signal?: AbortSignal }) => {
     try {
-      if (remote && !library.settings().chatgpt) throw new Stop("chatgpt_off", 'Reading books from ChatGPT is off. The owner can allow it on their Mac with "logos-notes library chatgpt on".');
-      return reply(await library.serve(work, signal));
+      requireAccess?.();
+      return reply(await library.serve(work, signal, requireAccess));
     } catch (error) {
       return reply({ kind: "refused", ...refusal(error) }, true);
     }

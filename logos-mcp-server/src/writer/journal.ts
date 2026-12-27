@@ -252,6 +252,7 @@ export async function acquireLock(dir: string, waitSeconds = 0, name = "writer.l
 /** Held, together with the writer's lock, while a book is being read. */
 export const READING_LOCK = "reading.lock";
 const READING_WAIT_SECONDS = 30;
+const activeChange = (dir: string) => new Journal(dir).records().some((r) => r.state === "waiting" || r.state === "running");
 
 /**
  * The writer's lock for a change. A book that is being read is waited for,
@@ -261,7 +262,7 @@ export async function acquireForChange(dir: string, waitSeconds = READING_WAIT_S
   const free = await acquireLock(dir);
   if (free) return free;
   const reading = await acquireLock(dir, 0, READING_LOCK);
-  if (!reading) return acquireLock(dir, waitSeconds);
+  if (!reading) return activeChange(dir) ? null : acquireLock(dir, waitSeconds);
   await reading();
   // The read may have ended between the two looks.
   return acquireLock(dir);
@@ -277,7 +278,7 @@ export async function onlyReading(dir: string): Promise<boolean> {
     await free();
     return false;
   }
-  return !new Journal(dir).records().some((r) => r.state === "waiting" || r.state === "running");
+  return !activeChange(dir);
 }
 
 /**

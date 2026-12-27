@@ -62,7 +62,7 @@ const card = ({ title, authors, abbreviation, resourceId }: FoundBook) => ({ tit
 
 /** Words that make a title another book than the one without them. */
 const OTHER_BOOK = new Set(["new", "revised", "updated", "study", "notes", "application", "interlinear", "reverse", "abridged", "concise", "compact", "expanded", "supplement", "companion", "workbook", "concordance", "audio", "apocrypha", "apparatus", "apparatuses"]);
-const editionWord = (word: string) => OTHER_BOOK.has(word) || /^(?:(?:18|19|20)\d\d|edition)$/.test(word);
+const editionWord = (word: string) => OTHER_BOOK.has(word) || /^(?:(?:18|19|20)\d\d|\d+(?:st|nd|rd|th)|edition|ed)$/.test(word);
 const BIBLE_ALIASES: Readonly<Record<string, string>> = { kjv: "king james version", esv: "english standard version" };
 
 /**
@@ -77,6 +77,12 @@ export function pickBook(name: string, books: FoundBook[]): FoundBook {
   const missingEdition = (book: FoundBook) => {
     const title = plain(book.title).replace(/\bnew testament\b/g, " ");
     if (title.split(" ").some((word) => editionWord(word) && !words.includes(word))) return true;
+    const marked = [...book.title.matchAll(/\(([^)]*)\)/g)].map(([, qualifier]) => qualifier);
+    if (marked.some((qualifier) => solid(qualifier) !== solid(book.abbreviation) &&
+      !/\b(?:commentary|series|collection)\b|^(?:new|old) testament studies$/i.test(qualifier) &&
+      plain(qualifier).split(" ").some((word) => word && !words.includes(word)))) return true;
+    const subtitle = plain(book.title.split(/: /).slice(1).join(" "));
+    if (subtitle.split(" ").some((word) => /^(?:student|teacher|reader|version|adapted|simplified)$/.test(word) && !words.includes(word))) return true;
     // A Bible subtitle or bracketed qualifier can name an edition even without an edition keyword.
     const bare = main(book.title), qualifier = title.slice(title.indexOf(bare) + bare.length).trim();
     return /^(?:Interlinear )?Bible$/.test(book.type) && qualifier !== solid(book.abbreviation) && qualifier.split(" ").some((word) => word && !words.includes(word));
@@ -123,8 +129,16 @@ const TOGETHER = "This book treats the passage together with the verses around i
 const PARTS = 40;
 
 const FIGURES = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
-/** “Chapter Three” is chapter 3. */
-const inFigures = (text: string) => plain(text).replace(/^(chapter|part) (\w+)/, (all, kind, word) => (FIGURES.includes(word) ? `${kind} ${FIGURES.indexOf(word) + 1}` : all));
+const TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+/** Normalize complete named numbers through ninety-nine. Leave larger compounds alone. */
+function inFigures(text: string): string {
+  const normalized = plain(text), [kind, first, next, ...rest] = normalized.split(" ");
+  if (!["chapter", "part"].includes(kind) || !first || ["hundred", "thousand", "million"].includes(next)) return normalized;
+  const tens = TENS.indexOf(first), units = FIGURES.indexOf(next);
+  if (tens >= 0 && units >= 0 && units < 9) return [kind, (tens + 2) * 10 + units + 1, ...rest].join(" ");
+  const number = tens >= 0 ? (tens + 2) * 10 : FIGURES.indexOf(first) + 1;
+  return number ? [kind, number, next, ...rest].filter((part) => part !== undefined).join(" ") : normalized;
+}
 /** The headings with all of these words, those with nothing else first. Numbers have to be the same: chapter 1 is not chapter 11. */
 function headingsLike(words: string, headings: Heading[]): Heading[] {
   const wanted = inFigures(words), number = /^(?:chapter |part )?(\d+)$/.exec(wanted)?.[1];
@@ -199,7 +213,7 @@ function inLanguage(language: string): (book: FoundBook) => boolean {
 }
 
 /** One request of a client: until when something may be started for it, and whether the client has left. */
-interface Call { until: number; signal?: AbortSignal }
+interface Call { until: number; signal?: AbortSignal; requireAccess?: () => void }
 
 /** The owner's library, as assistants may use it: only reading, by the names people use, and within limits. */
 export class Library {
@@ -225,16 +239,18 @@ export class Library {
   }
 
   /** Does all that one request asks. What waits for its turn is not started when the client has left, or would no longer get the answer. */
-  async serve<T>(work: () => Promise<T> | T, signal?: AbortSignal): Promise<T> {
+  async serve<T>(work: () => Promise<T> | T, signal?: AbortSignal, requireAccess?: () => void): Promise<T> {
     if (this.callsInFlight >= AT_ONCE) throw new Stop("busy", `There are already ${AT_ONCE} library requests in progress. Try again after one finishes.`);
-    const call = { until: this.deps.now() + START_WITHIN_MS, signal };
+    const call = { until: this.deps.now() + START_WITHIN_MS, signal, requireAccess };
     this.checkCanOpen(call);
     this.callsInFlight++;
     try {
       return await this.calls.run(call, async () => {
         if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
         this.checkCanOpen(call);
-        return work();
+        const answer = await work();
+        requireAccess?.();
+        return answer;
       });
     } finally {
       this.callsInFlight--;
@@ -420,6 +436,7 @@ export class Library {
     const signal = this.calls.getStore()?.signal;
     if (signal?.aborted) throw new Stop("cancelled", "The client no longer waits for this.");
     if (this.deps.reader.checkSession) await this.deps.reader.checkSession();
+    this.calls.getStore()?.requireAccess?.();
     await this.deps.count(characters, limit, signal);
   }
 
@@ -647,6 +664,7 @@ export class Library {
   }
 
   private checkCanOpen(call = this.calls.getStore()): void {
+    call?.requireAccess?.();
     if (this.closed) throw new Stop("closing", "This server is ending.");
     if (call?.signal?.aborted) throw new Stop("cancelled", "The client no longer waits for this.");
     if (!this.hasTime(call)) throw new Stop("no_time", "There was no time left for this in one answer. Ask again with the same request: what was read and found so far is kept.");
@@ -735,6 +753,6 @@ export function refusal(error: unknown): { reason: string; message: string; choi
 export function createLibrary(dir: string): Library {
   return new Library({
     reader: createReader(dir), books: findBooks, now: Date.now,
-    settings: () => readLibrarySettings(dir), used: () => usedToday(dir), count: (characters, limit, signal) => countUse(dir, characters, limit, Date.now, signal),
+    settings: () => readLibrarySettings(dir), used: () => usedToday(dir), count: (characters, limit, signal) => countUse(dir, characters, Math.min(limit, readLibrarySettings(dir).day), Date.now, signal),
   });
 }

@@ -7,7 +7,7 @@ import { bookLink, citesBook, coversPlace, isPlace, mayBeBook, shownPlace } from
 import { LibraryReader, type HelperReply, type ReaderDeps } from "../../src/library/reader.js";
 import { OWNER_SOURCE, READER_SOURCE } from "../../src/library/reader-helper.js";
 import type { Sheet } from "../../src/library/text.js";
-import { acquireForChange, acquireLock, READING_LOCK } from "../../src/writer/journal.js";
+import { acquireForChange, acquireLock, Journal, READING_LOCK } from "../../src/writer/journal.js";
 import { buildSwift } from "../../src/writer/swift-build.js";
 import { Stop } from "../../src/writer/types.js";
 import { sheet } from "./sheets.js";
@@ -368,6 +368,23 @@ describe("the lock shared with changes to notes", () => {
     expect(held).not.toBeNull();
     expect(await acquireForChange(dir)).toBeNull();
     await held!();
+  });
+  it("declines the next writer when another writer owns the lock ahead of a reader", async () => {
+    const writer = (await acquireLock(dir))!, readerWaiting = (await acquireLock(dir, 0, READING_LOCK))!;
+    const timer = setTimeout(() => { void writer(); }, 600);
+    try {
+      new Journal(dir).append({
+        id: "11111111-1111-4111-8111-111111111111", state: "waiting", source: "fixture",
+        request: "fixture", changes: [{ change: "create_notebook", notebook: "Fictional" }],
+      });
+      const competing = await acquireForChange(dir, 2);
+      if (competing) await competing();
+      expect(competing).toBeNull();
+    } finally {
+      clearTimeout(timer);
+      await readerWaiting();
+      await writer();
+    }
   });
 });
 
